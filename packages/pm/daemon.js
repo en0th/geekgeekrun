@@ -36,7 +36,6 @@ const { isSuccessfulTaskExit, requiresManualTaskRestart } = require('./task-exit
 const { forceStopOwnedWorker } = require('./process-tree.cjs')
 const { startLivenessSupervisor } = require('./liveness-supervisor.cjs')
 const { recordRunOutcome, shouldTripRestartLimit } = require('./restart-breaker.cjs')
-const { readProcessStartTime } = require('@geekgeekrun/utils/process-identity.cjs')
 const { writeJsonAtomicSync } = require('@geekgeekrun/utils/atomic-file.cjs')
 
 const ipcWritePipe = fs.createWriteStream(null, { fd: 3 })
@@ -629,7 +628,6 @@ function startWorker({ workerId, command, args, env, ownerSocket }, restartCount
     process: workerProcess,
     status: 'running',
     startTime: Date.now(),
-    osStartTime: readProcessStartTime(workerProcess.pid),
     lastHeartbeatAt: Date.now(),
     heartbeatEnabled: false,
     restartCount, // 使用传入的重启次数
@@ -690,7 +688,7 @@ function stopWorker(workerId, ownerSocket) {
   })
   workerInfo.stopTimer = setTimeout(() => {
     void forceStopOwnedWorker(workerInfo.process, {
-      expectedStartTime: workerInfo.osStartTime || workerInfo.startTime
+      expectedStartTime: workerInfo.startTime
     }).catch(() => workerInfo.process.kill('SIGKILL'))
   }, STOP_TIMEOUT_MS)
   workerInfo.stopTimer.unref()
