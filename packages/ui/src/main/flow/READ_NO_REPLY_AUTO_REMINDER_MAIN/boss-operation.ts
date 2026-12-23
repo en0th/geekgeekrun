@@ -11,7 +11,11 @@ import {
   readStorageFile,
   writeStorageFile,
 } from "@geekgeekrun/geek-auto-start-chat-with-boss/runtime-file-utils.mjs";
-import { formatResumeJsonToMarkdown } from "../../../common/utils/resume";
+import {
+  formatResumeJsonToMarkdown,
+  formatResumesForLlm,
+  normalizeResumeFile
+} from "../../../common/utils/resume";
 import {
   pickModel,
   parseAiMessage,
@@ -136,8 +140,11 @@ export const requestNewMessageContent = async (
   } = {},
 ) => {
   const systemMessageTemplate = await getValidTemplate({ type: "rechat" });
-  const resumeObject = (await readConfigFile("resumes.json"))?.[0];
-  const resumeContent = formatResumeJsonToMarkdown(resumeObject);
+  const rawResumes = await readConfigFile("resumes.json");
+  const normalizedResumes = normalizeResumeFile(rawResumes);
+  const resumeContent =
+    formatResumesForLlm(normalizedResumes) ||
+    formatResumeJsonToMarkdown(normalizedResumes[0] ?? rawResumes?.[0]);
   const chatList = [
     {
       role: "system",

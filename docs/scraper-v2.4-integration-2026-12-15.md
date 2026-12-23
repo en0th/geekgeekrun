@@ -31,6 +31,14 @@
    - 提供 `check`、`cities`、`positions`、`filters`、`summary`（支持直读 `public.db` 或外部 scraper JSON/CSV）、`diff`（显式无效 `--diff-base` 报错终止）、`import`（支持 `--dry-run` 与 `--company`）、`export`（支持本软件及 `scraper-json`/`scraper-csv` 双向兼容导出）、`collect`（严格 `collect` 只收集冻结快照与 `--dry-run` 计划校验）。
    - 遇到系统 Node 与 `better-sqlite3` ABI 不一致时，自动透明切换至项目内 Electron（`ELECTRON_RUN_AS_NODE=1`）执行数据库命令。
 
+## 后续上游跟进（2026-12-21）
+
+- 核对上游 `eatmoreduck/boss-zhipin-scraper`：`master` 最新提交仍为 `1614843`（2026-12-01），最新正式版本仍为 `v2.4.0`（2026-11-03）。
+- 同步吸收上游开放 PR #114（全职/实习/兼职分类抓取）的新增能力：
+  - 在 [city-resolver.mjs](../packages/geek-auto-start-chat-with-boss/city-resolver.mjs) 的 `FILTER_CODE_CATALOG.jobType` 中补齐完整三类映射（`全职: 1901`、`实习: 1902`、`兼职: 1903`）。
+  - 在 [search-source.mjs](../packages/geek-auto-start-chat-with-boss/search-source.mjs) 的 `buildPositionSearchUrl` 中对齐 BOSS 路由规则：实习（`1902`）/ 兼职（`1903`）使用新版复数搜索路径 `/web/geek/jobs?jobType=...`，全职（`1901`）归一到默认 `/web/geek/job`。
+  - 在 `ggr collect`（[cli.mjs](../packages/geek-auto-start-chat-with-boss/cli.mjs) / [cli-lib.mjs](../packages/geek-auto-start-chat-with-boss/cli-lib.mjs)）新增 `--job-type` 参数（支持中文 `全职`/`实习`/`兼职` 或编码 `1901`/`1902`/`1903`，写入 `requiredJobConditions.jobNatures`）。
+
 ## 验证边界
 
 - 全部验证使用离线单测、合成 JSON/CSV 与临时隔离 SQLite 数据库完成，未连接真实 BOSS 账号，未发送消息或做站点标记。

@@ -79,4 +79,7 @@ export class VChatStartupLog {
 
   @ViewColumn()
   companyName!: string;
+
+  @ViewColumn()
+  filterConditionSnapshotId?: string;
 }

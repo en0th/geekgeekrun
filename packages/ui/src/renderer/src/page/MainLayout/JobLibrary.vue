@@ -47,6 +47,15 @@
       :empty-action="embedded ? undefined : { label: '去配置找岗位', page: 'auto' }"
       class="flex-1"
     >
+      <template #cell-jobName="{ row }">
+        <span>{{ row.jobName }}</span>
+        <AiMatchInsight
+          :score="row.aiMatchScore"
+          :status="row.aiMatchStatus"
+          :explain="row.aiMatchExplain"
+          :reason="row.aiMatchReason"
+        />
+      </template>
       <template #actions="{ row }">
         <ElButton
           link
@@ -118,6 +127,7 @@ import { ElButton, ElDrawer, ElDialog, ElOption, ElRadioGroup, ElRadioButton, El
 import { type VChatStartupLog } from '@geekgeekrun/sqlite-plugin/src/entity/VChatStartupLog'
 import { type JobInfoChangeLog } from '@geekgeekrun/sqlite-plugin/src/entity/JobInfoChangeLog'
 import JobInfoSnapshot from '../../features/JobInfoSnapshot/index.vue'
+import AiMatchInsight from '../../features/AiMatchInsight/index.vue'
 import JobInfoHistoryList from '../../features/JobInfoHistoryList/index.vue'
 import RunDataTable from '../../features/RunDataTable/index.vue'
 import { runDataStatsPresets } from '../../features/RunDataTable/stats-presets'

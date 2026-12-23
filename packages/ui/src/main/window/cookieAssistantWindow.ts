@@ -6,6 +6,7 @@ import * as childProcess from 'node:child_process'
 import * as JSONStream from 'JSONStream'
 import { getLastUsedAndAvailableBrowser } from '../flow/DOWNLOAD_DEPENDENCIES/utils/browser-history'
 import { configWithBrowserAssistant } from '../features/config-with-browser-assistant'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let cookieAssistantWindow: BrowserWindow | null = null
 export function createCookieAssistantWindow(
@@ -26,8 +27,9 @@ export function createCookieAssistantWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, cookieAssistantWindow)
   cookieAssistantWindow!.setAlwaysOnTop(true, 'normal')
   cookieAssistantWindow!.focus()
   cookieAssistantWindow!.setAlwaysOnTop(false)

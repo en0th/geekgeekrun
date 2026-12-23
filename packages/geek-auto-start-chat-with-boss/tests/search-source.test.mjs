@@ -77,6 +77,19 @@ test('an empty query is explicit and a cleared category cannot silently retain t
   assert.equal(url.searchParams.has('page'), false)
   const cleared = new URL(buildPositionSearchUrl({ keyword: 'Java' }, url.href))
   assert.equal(cleared.searchParams.has('position'), false)
+  assert.equal(cleared.pathname, '/web/geek/job')
+
+  const internUrl = new URL(buildPositionSearchUrl({ keyword: 'AI', positionCodes: ['100109'] }, 'https://www.zhipin.com/web/geek/jobs?city=101020100&jobType=1902'))
+  assert.equal(internUrl.pathname, '/web/geek/jobs')
+  assert.equal(internUrl.searchParams.get('jobType'), '1902')
+
+  const partTimeUrl = new URL(buildPositionSearchUrl({ keyword: 'AI', positionCodes: ['100109'] }, 'https://www.zhipin.com/web/geek/job?city=101020100&jobType=1903'))
+  assert.equal(partTimeUrl.pathname, '/web/geek/jobs')
+  assert.equal(partTimeUrl.searchParams.get('jobType'), '1903')
+
+  const fullTimeUrl = new URL(buildPositionSearchUrl({ keyword: 'AI', positionCodes: ['100109'] }, 'https://www.zhipin.com/web/geek/jobs?city=101020100&jobType=1901'))
+  assert.equal(fullTimeUrl.pathname, '/web/geek/job')
+  assert.equal(fullTimeUrl.searchParams.has('jobType'), false)
 })
 
 class SearchPage extends EventEmitter {

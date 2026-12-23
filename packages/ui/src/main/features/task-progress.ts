@@ -57,6 +57,7 @@ export function createTaskProgress(seed?: TaskProgressSeed | null) {
     log: [] as TaskLogEntry[],
     budget: null as unknown,
     dailyQuota: null as unknown,
+    restStartedAt: 0,
     restUntil: 0,
     retryUntil: 0,
     retryAttempt: 0,
@@ -122,7 +123,7 @@ export function createTaskProgress(seed?: TaskProgressSeed | null) {
     send();
   }
   function setBudget(budget: unknown) { progress.budget = budget; send(); }
-  function setExtras(extras: { dailyQuota?: unknown; restUntil?: number; retryUntil?: number; retryAttempt?: number }) { Object.assign(progress, extras); send(); }
+  function setExtras(extras: { dailyQuota?: unknown; restStartedAt?: number; restUntil?: number; retryUntil?: number; retryAttempt?: number }) { Object.assign(progress, extras); send(); }
   return { update, log, progress, setBudget, setExtras };
 }
 

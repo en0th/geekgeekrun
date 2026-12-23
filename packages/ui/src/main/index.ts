@@ -1,3 +1,4 @@
+import './utils/hide-dock-if-headless'
 import overrideConsole from './utils/overrideConsole'
 import minimist from 'minimist'
 import { app } from 'electron'
@@ -6,6 +7,8 @@ import fs from 'node:fs'
 import { isJsonStorageError } from '@geekgeekrun/utils/atomic-json.mjs'
 import { AUTO_CHAT_ERROR_EXIT_CODE } from '../common/enums/auto-start-chat'
 import { errorCode } from '../common/utils/error'
+import { HEADLESS_MODES } from './utils/dock-visibility'
+import { isUninstallRequested, runUninstallPreProcess } from './features/uninstall-pre-process'
 
 const isUiDev = process.env.NODE_ENV === 'development'
 const enableLogToFile = process.env.GEEKGEEKRUN_ENABLE_LOG_TO_FILE === String(1)
@@ -23,6 +26,9 @@ process.on('uncaughtException', (err) => {
 })
 
 console.log('argv:', process.argv)
+if (isUninstallRequested(process.argv, isUiDev)) {
+  void runUninstallPreProcess()
+} else {
 const commandlineArgs = minimist(isUiDev ? process.argv.slice(2) : process.argv.slice(1))
 console.log('parsed commandline args:', commandlineArgs)
 
@@ -31,17 +37,7 @@ const runMode = commandlineArgs['mode']
 // Keep the GUI profile (including its existing encryption key) in the same place.
 // Headless/background Electron processes must not overwrite the GUI's Local State.
 // BOSS configuration, cookies and databases still use the shared runtime directory.
-const backgroundModes = new Set([
-  'geekAutoStartWithBossMain',
-  'downloadDependenciesForInit',
-  'launchBossZhipinLoginPageWithPreloadExtension',
-  'launchBossSite',
-  'readNoReplyAutoReminderMain',
-  'jobStatusPollMain',
-  'launchDaemon',
-  'geekAutoStartWithBoss',
-  'readNoReplyAutoReminder'
-])
+const backgroundModes = HEADLESS_MODES
 const guiProfilePath = process.env.GEEKGEEKRUN_RUNTIME_DIR
   ? path.join(process.env.GEEKGEEKRUN_RUNTIME_DIR, 'electron-profile')
   : app.getPath('userData')
@@ -142,3 +138,4 @@ if (backgroundModes.has(runMode) || process.env.GEEKGEEKRUN_RUNTIME_DIR) {
   }
   throw error
 })
+}

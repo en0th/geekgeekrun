@@ -7,6 +7,7 @@ import * as fs from 'node:fs'
 import { cacheDir } from '../constant'
 import { EXPECT_CHROMIUM_BUILD_ID } from '../../common/constant'
 import * as puppeteerManager from '@puppeteer/browsers'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let browserDownloadProgressWindow: BrowserWindow | null = null
 
@@ -36,8 +37,9 @@ export function createBrowserDownloadProgressWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, browserDownloadProgressWindow)
 
   browserDownloadProgressWindow.on('ready-to-show', () => {
     browserDownloadProgressWindow!.show()

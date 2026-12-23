@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron'
 import path from 'path'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let firstLaunchNoticeWindow: BrowserWindow | null = null
 export function createFirstLaunchNoticeWindow(
@@ -18,8 +19,9 @@ export function createFirstLaunchNoticeWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, firstLaunchNoticeWindow)
 
   firstLaunchNoticeWindow.on('ready-to-show', () => {
     firstLaunchNoticeWindow!.show()

@@ -72,7 +72,8 @@ function printHelp(stdout) {
     --dataset / --company / --keyword / --city / --run-id / --only-new / --diff-base
   collect [选项]                           以“只收集”安全模式启动 GeekGeekRun 采集（不打招呼、不标记）
     --keyword <词> [--city 上海] [--position 100109] [--company "字节跳动,阿里巴巴"]
-    --salary / --experience / --degree / --scale / --stage
+    --salary / --experience / --degree / --scale / --stage / --job-type
+      (--job-type 支持 全职/实习/兼职 或 1901/1902/1903)
     --all                                  收集来源全部岗位（默认仅收集符合条件岗位）
     --max-requests / --max-details / --max-minutes
     --dry-run                              校验参数并输出冻结配置与同范围签名，不启动浏览器
@@ -207,7 +208,7 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
     ],
     string: [
       'input', 'details', 'db', 'dataset', 'company', 'keyword', 'city',
-      'position', 'salary', 'experience', 'degree', 'scale', 'stage',
+      'position', 'salary', 'experience', 'degree', 'scale', 'stage', 'job-type',
       'format', 'out', 'output'
     ]
   })
@@ -498,6 +499,10 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
           stdout(`模式: collect（${plan.summary.collectOnlyMatchingJobs ? '仅符合条件' : '收集全部'}，严禁打招呼或标记不合适）`)
           stdout(`关键词: ${plan.summary.keyword || '(无)'} | 平台职类: ${plan.summary.positionCodes.join(',') || '(无)'}`)
           stdout(`城市: ${plan.summary.city ? `${plan.summary.city.name} (${plan.summary.city.code})` : '不限'}`)
+          if (plan.summary.filters.jobType) {
+            const jt = Array.isArray(plan.summary.filters.jobType) ? plan.summary.filters.jobType : [plan.summary.filters.jobType]
+            stdout(`求职类型: ${jt.map(item => `${item.name}(${item.code})`).join('、')}`)
+          }
           if (plan.summary.companies.length) stdout(`公司过滤: ${plan.summary.companies.join('、')}`)
           stdout(`预算: 请求 ${plan.summary.budget.requests} / 详情 ${plan.summary.budget.detailRequests} / 时长 ${plan.summary.budget.activeMinutes} 分钟`)
           stdout(`同范围签名: ${plan.scopeSignature}`)

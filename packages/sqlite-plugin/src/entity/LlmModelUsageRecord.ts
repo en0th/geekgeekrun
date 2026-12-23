@@ -61,4 +61,9 @@ export class LlmModelUsageRecord {
     nullable: true
   })
   requestScene?: number
+
+  @Column({
+    nullable: true
+  })
+  modelHashId?: string
 }

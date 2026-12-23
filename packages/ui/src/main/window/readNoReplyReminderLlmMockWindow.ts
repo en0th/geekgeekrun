@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron'
 import path from 'path'
 import { URL } from 'node:url'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let readNoReplyReminderLlmMockWindow: BrowserWindow | null = null
 export function createReadNoReplyReminderLlmMockWindow(
@@ -22,8 +23,9 @@ export function createReadNoReplyReminderLlmMockWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, readNoReplyReminderLlmMockWindow)
 
   readNoReplyReminderLlmMockWindow.on('ready-to-show', () => {
     readNoReplyReminderLlmMockWindow!.show()

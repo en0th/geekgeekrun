@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import path from 'path'
 import { writeConfigFile } from '@geekgeekrun/geek-auto-start-chat-with-boss/runtime-file-utils.mjs'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let commonJobConditionConfigWindow: BrowserWindow | null = null
 export function createCommonJobConditionConfigWindow(
@@ -21,8 +22,9 @@ export function createCommonJobConditionConfigWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, commonJobConditionConfigWindow)
 
   commonJobConditionConfigWindow.on('ready-to-show', () => {
     commonJobConditionConfigWindow!.show()

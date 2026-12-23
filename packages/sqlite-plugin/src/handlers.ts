@@ -1,10 +1,16 @@
 import { DataSource, MoreThanOrEqual } from "typeorm";
+import { createHash } from 'node:crypto';
 import { BossActiveStatusRecord } from "./entity/BossActiveStatusRecord";
 import { BossInfo } from "./entity/BossInfo";
 import { CompanyInfo } from "./entity/CompanyInfo";
 import { JobInfo } from "./entity/JobInfo";
 import { parseCompanyScale, parseSalary, parseSalaryDetails } from "./utils/parser";
 import { explicitJobNature } from '@geekgeekrun/utils/job-values.cjs'
+import { maskApiSecret, getModelHashId } from '@geekgeekrun/utils/api-secret.cjs'
+import { LlmModel } from './entity/LlmModel'
+import { FilterConditionSnapshot } from './entity/FilterConditionSnapshot'
+import { AiFilterVerificationCache } from './entity/AiFilterVerificationCache'
+import { AiJobMatchRecord } from './entity/AiJobMatchRecord'
 import { saveCapturedJob } from './job-discovery'
 import { ChatStartupLog } from "./entity/ChatStartupLog";
 import { BossInfoChangeLog } from "./entity/BossInfoChangeLog";
@@ -254,13 +260,154 @@ export async function saveJobInfoFromRecommendPage(ds: DataSource, _jobInfo, run
   return;
 }
 
+export async function ensureFilterConditionSnapshot(
+  ds: DataSource,
+  snapshot: unknown
+): Promise<string | undefined> {
+  if (snapshot === null || snapshot === undefined) return undefined
+  const content = typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot)
+  if (!content) return undefined
+  const id = createHash('sha256').update(content, 'utf8').digest('hex')
+  await ds
+    .createQueryBuilder()
+    .insert()
+    .into(FilterConditionSnapshot)
+    .values({ id, content, createdAt: new Date() })
+    .orIgnore()
+    .execute()
+  return id
+}
+
+export async function getAiFilterCacheEntries(
+  ds: DataSource,
+  keys: string[]
+): Promise<Map<string, Record<string, unknown>>> {
+  const validKeys = [...new Set((keys ?? []).filter((k) => typeof k === 'string' && k))]
+  const result = new Map<string, Record<string, unknown>>()
+  if (!validKeys.length) return result
+  const repo = ds.getRepository(AiFilterVerificationCache)
+  const rows = await repo
+    .createQueryBuilder('c')
+    .where('c.cacheKey IN (:...keys)', { keys: validKeys })
+    .getMany()
+  if (!rows.length) return result
+  const nowIso = new Date().toISOString()
+  const placeholders = rows.map(() => '?').join(', ')
+  await ds.query(
+    `UPDATE "ai_filter_verification_cache" SET "lastAccessedAt" = ? WHERE "cacheKey" IN (${placeholders})`,
+    [nowIso, ...rows.map((r) => r.cacheKey)]
+  )
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.decisionJson)
+      if (parsed && typeof parsed === 'object') result.set(row.cacheKey, parsed)
+    } catch {
+      // ignore malformed cache entry
+    }
+  }
+  return result
+}
+
+export async function upsertAiFilterCacheEntries(
+  ds: DataSource,
+  entries: Array<{
+    cacheKey: string
+    stage: string
+    promptHash: string
+    model: string
+    encryptJobId?: string
+    jobHash?: string
+    decision: Record<string, unknown>
+  }>,
+  { maxEntries = 5000 }: { maxEntries?: number } = {}
+): Promise<void> {
+  const valid = (entries ?? []).filter((e) => e?.cacheKey && e?.stage)
+  if (!valid.length) return
+  const now = new Date()
+  for (const entry of valid) {
+    const decisionJson = JSON.stringify(entry.decision ?? {})
+    await ds.query(
+      `INSERT INTO "ai_filter_verification_cache" ` +
+        `("cacheKey", "stage", "promptHash", "model", "encryptJobId", "jobHash", "decisionJson", "createdAt", "lastAccessedAt") ` +
+        `VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
+        `ON CONFLICT("cacheKey") DO UPDATE SET ` +
+        `"decisionJson" = excluded."decisionJson", "lastAccessedAt" = excluded."lastAccessedAt"`,
+      [
+        entry.cacheKey,
+        entry.stage,
+        entry.promptHash ?? '',
+        entry.model ?? '',
+        entry.encryptJobId ?? '',
+        entry.jobHash ?? '',
+        decisionJson,
+        now.toISOString(),
+        now.toISOString()
+      ]
+    )
+  }
+  if (Number.isInteger(maxEntries) && maxEntries > 0) {
+    await ds.query(
+      `DELETE FROM "ai_filter_verification_cache" WHERE "cacheKey" IN (` +
+        `SELECT "cacheKey" FROM "ai_filter_verification_cache" ` +
+        `ORDER BY "lastAccessedAt" DESC, "createdAt" DESC LIMIT -1 OFFSET ?` +
+        `)`,
+      [maxEntries]
+    )
+  }
+}
+
+export async function saveAiJobMatchRecord(
+  ds: DataSource,
+  payload: {
+    encryptJobId: string
+    runRecordId?: number | null
+    stage: string
+    status: string
+    matchScore?: number
+    explain?: string
+    reason?: string
+    thinkingContent?: string | null
+    model?: string | null
+  }
+): Promise<void> {
+  if (!payload?.encryptJobId) return
+  const repo = ds.getRepository(AiJobMatchRecord)
+  const record = new AiJobMatchRecord()
+  record.encryptJobId = payload.encryptJobId
+  record.runRecordId = payload.runRecordId ?? null
+  record.stage = payload.stage || 'detail'
+  record.status = payload.status || 'unknown'
+  record.matchScore = Number.isFinite(Number(payload.matchScore)) ? Math.round(Number(payload.matchScore)) : -1
+  record.explain = typeof payload.explain === 'string' ? payload.explain : ''
+  record.reason = typeof payload.reason === 'string' ? payload.reason : ''
+  record.thinkingContent = typeof payload.thinkingContent === 'string' ? payload.thinkingContent : null
+  record.model = typeof payload.model === 'string' ? payload.model : null
+  record.createdAt = new Date()
+  await repo.save(record)
+}
+
 export async function saveChatStartupRecord(
   ds: DataSource,
   _jobInfo,
   { encryptUserId },
-  { autoStartupChatRecordId = undefined, chatStartupFrom = undefined, jobSource = undefined } = {}
+  {
+    autoStartupChatRecordId = undefined,
+    chatStartupFrom = undefined,
+    jobSource = undefined,
+    filterConditionSnapshotId = undefined,
+    filterConditionSnapshot = undefined
+  }: {
+    autoStartupChatRecordId?: number
+    chatStartupFrom?: ChatStartupLog['chatStartupFrom']
+    jobSource?: ChatStartupLog['jobSource']
+    filterConditionSnapshotId?: string
+    filterConditionSnapshot?: unknown
+  } = {}
 ) {
   const { jobInfo } = _jobInfo;
+  const resolvedSnapshotId =
+    filterConditionSnapshotId ??
+    (filterConditionSnapshot ? await ensureFilterConditionSnapshot(ds, filterConditionSnapshot) : undefined)
 
   //#region chat-startup-log
   const chatStartupLog = new ChatStartupLog()
@@ -271,6 +418,7 @@ export async function saveChatStartupRecord(
     autoStartupChatRecordId,
     chatStartupFrom,
     jobSource,
+    filterConditionSnapshotId: resolvedSnapshotId
   }
   Object.assign(chatStartupLog, chatStartupLogPayload)
 
@@ -284,9 +432,32 @@ export async function saveMarkAsNotSuitRecord(
   ds: DataSource,
   _jobInfo,
   { encryptUserId },
-  { autoStartupChatRecordId = undefined, markFrom = undefined, extInfo = undefined, markReason = undefined, markOp = undefined, jobSource = undefined } = {}
+  {
+    autoStartupChatRecordId = undefined,
+    markFrom = undefined,
+    extInfo = undefined,
+    markReason = undefined,
+    markOp = undefined,
+    jobSource = undefined,
+    notSuitReasons = undefined,
+    filterConditionSnapshotId = undefined,
+    filterConditionSnapshot = undefined
+  }: {
+    autoStartupChatRecordId?: number
+    markFrom?: MarkAsNotSuitLog['markFrom']
+    extInfo?: unknown
+    markReason?: MarkAsNotSuitLog['markReason']
+    markOp?: MarkAsNotSuitLog['markOp']
+    jobSource?: MarkAsNotSuitLog['jobSource']
+    notSuitReasons?: unknown
+    filterConditionSnapshotId?: string
+    filterConditionSnapshot?: unknown
+  } = {}
 ) {
   const { jobInfo } = _jobInfo;
+  const resolvedSnapshotId =
+    filterConditionSnapshotId ??
+    (filterConditionSnapshot ? await ensureFilterConditionSnapshot(ds, filterConditionSnapshot) : undefined)
 
   //#region mark-as-not-suit-log
   const markAsNotSuitLog = new MarkAsNotSuitLog()
@@ -300,6 +471,12 @@ export async function saveMarkAsNotSuitRecord(
     extInfo: extInfo ? JSON.stringify(extInfo) : undefined,
     markOp,
     jobSource,
+    notSuitReasons: Array.isArray(notSuitReasons)
+      ? JSON.stringify(notSuitReasons)
+      : typeof notSuitReasons === 'string'
+        ? notSuitReasons
+        : undefined,
+    filterConditionSnapshotId: resolvedSnapshotId
   }
   Object.assign(markAsNotSuitLog, markAsNotSuitLogPayload)
 
@@ -329,17 +506,44 @@ export async function saveGptCompletionRequestRecord(
   ds: DataSource,
   records: LlmModelUsageRecord[]
 ) {
-  //#region mark-as-not-suit-log
-  const list = records.map(it => {
+  const modelRepo = ds.getRepository(LlmModel)
+  const list = [] as LlmModelUsageRecord[]
+  const seenModels = new Map<string, LlmModel>()
+
+  for (const it of records) {
     const o = new LlmModelUsageRecord()
     for (const k of Object.keys(it)) {
       o[k] = it[k]
     }
-    return o
-  })
-  const chatMessageRecordRepository = ds.getRepository(LlmModelUsageRecord);
-  await chatMessageRecordRepository.save(list);
-  //#endregion
+    const rawSecret = typeof it.providerApiSecret === 'string' ? it.providerApiSecret : null
+    const modelHashId = it.modelHashId || getModelHashId(it.providerCompleteApiUrl, rawSecret, it.model)
+    const maskedSecret = rawSecret == null ? null : maskApiSecret(rawSecret)
+    o.modelHashId = modelHashId
+    o.providerApiSecret = maskedSecret as string
+    list.push(o)
+
+    if (!seenModels.has(modelHashId)) {
+      const m = new LlmModel()
+      m.modelHashId = modelHashId
+      m.providerCompleteApiUrl = it.providerCompleteApiUrl ?? ''
+      m.model = it.model ?? ''
+      m.providerApiSecret = maskedSecret
+      m.friendlyName = null
+      seenModels.set(modelHashId, m)
+    }
+  }
+
+  if (seenModels.size) {
+    await modelRepo
+      .createQueryBuilder()
+      .insert()
+      .into(LlmModel)
+      .values([...seenModels.values()])
+      .orIgnore()
+      .execute()
+  }
+  const usageRepo = ds.getRepository(LlmModelUsageRecord)
+  await usageRepo.save(list)
   return
 }
 

@@ -41,6 +41,8 @@ import {
 } from './constant.mjs'
 import { parseSalaryDetails } from '@geekgeekrun/utils/job-values.cjs'
 import { waitForSageTimeOrJustContinue } from './sage-time.mjs'
+import { closeChatGreetDialog } from './chat-greet-dialog.mjs'
+import { isBossNotActive } from './boss-activeness.mjs'
 import cityGroupData from './cityGroup.mjs'
 import {
   testIfPosterTitleSuit as testIfPosterTitleSuitByConfig,
@@ -153,7 +155,11 @@ export async function initPuppeteer () {
   StealthPlugin = importResult[1].default
   LaodengPlugin = importResult[2].default
   AnonymizeUaPlugin = importResult[3].default
-  puppeteer.use(StealthPlugin())
+  const stealth = StealthPlugin()
+  // Packaged Electron builds crash if stealth tries to resolve user-agent-override dynamically,
+  // and AnonymizeUaPlugin below already normalizes the User-Agent cleanly.
+  stealth.enabledEvasions?.delete?.('user-agent-override')
+  puppeteer.use(stealth)
   puppeteer.use(LaodengPlugin())
   puppeteer.use(AnonymizeUaPlugin({ makeWindows: false }))
   return {
@@ -493,17 +499,13 @@ async function markJobAsNotSuitInRecommendPage (reasonCode) {
       })
     })
     await sleep(200)
+    // Listen before clicking so fast responses are never missed (KI-44).
+    const reasonsResPromise = page.waitForResponse(
+      response => response.url().startsWith('https://www.zhipin.com/wapi/zpgeek/negativefeedback/reasons.json')
+    )
+    reasonsResPromise.catch(() => {})
     await clickTaskElement(page, notSuitableFeedbackButtonProxy)
-    const rawReasonResData = (await (await page.waitForResponse(
-      response => {
-        if (
-          response.url().startsWith('https://www.zhipin.com/wapi/zpgeek/negativefeedback/reasons.json')
-        ) {
-          return true
-        }
-        return false
-      }
-    )).json())?.zpData?.result ?? [];
+    const rawReasonResData = (await (await reasonsResPromise).json())?.zpData?.result ?? [];
     const reasonCodeToTextMap = await readStorageFile('job-not-suit-reason-code-to-text-cache.json')
     for(const it of rawReasonResData) {
       reasonCodeToTextMap[it.code] = it.text?.content ?? ''
@@ -582,17 +584,12 @@ async function markJobAsNotSuitInRecommendPage (reasonCode) {
       if (isOptionChosen) {
         await sleepWithRandomDelay(1500)
         const confirmButtonProxy = await chooseReasonDialogProxy.$(`.zp-dialog-footer .zp-btn.zp-btn-sure`)
-        await clickTaskElement(page, confirmButtonProxy)
-        const response = await page.waitForResponse(
-          response => {
-            if (
-              response.url().startsWith('https://www.zhipin.com/wapi/zpgeek/negativefeedback/save.json')
-            ) {
-              return true
-            }
-            return false
-          }
+        const saveResPromise = page.waitForResponse(
+          response => response.url().startsWith('https://www.zhipin.com/wapi/zpgeek/negativefeedback/save.json')
         )
+        saveResPromise.catch(() => {})
+        await clickTaskElement(page, confirmButtonProxy)
+        const response = await saveResPromise
         /**
          * scene=4&code=41&feedbackReason=&securityId=
          */
@@ -1542,15 +1539,10 @@ async function toRecommendPage (hooks) {
                   // 刚刚活跃 // 今日活跃 // 昨日活跃 // 3日内活跃 // 本周活跃 // 2周内活跃
                   // 本月活跃 // 2月内活跃 // 3月内活跃 // 4月内活跃 // 5月内活跃 // 近半年活跃 // 半年前活跃
                   //#endregion
-                  let activeTimeDescForCompare = targetJobData.bossInfo.activeTimeDesc
-                  // handle empty string case
-                  if (activeTimeDescForCompare === '') {
-                    activeTimeDescForCompare = '半年前活跃'
-                  }
-                  const indexOfActiveText = activeDescList.indexOf(activeTimeDescForCompare)
                   if (
-                    markAsNotActiveSelectedTimeRange > 0 &&
-                    indexOfActiveText > 0 && indexOfActiveText <= markAsNotActiveSelectedTimeRange
+                    isBossNotActive(targetJobData.bossInfo?.activeTimeDesc, markAsNotActiveSelectedTimeRange, {
+                      onUnknownDesc: desc => console.warn(`[BossActiveness] 遇到未收录的活跃度文案，已按最不活跃处理：${desc}`)
+                    })
                   ) {
                     // click prevent recommend button
                     notSuitReasonIdToStrategyMap.active = jobNotActiveStrategy
@@ -1722,6 +1714,30 @@ async function toRecommendPage (hooks) {
           const startChatButtonProxy = await page.$('.job-detail-box .op-btn.op-btn-chat')
           const sourceUrlBeforeGreet = page.url()
           await sleep(500)
+          // Clean any residual greet overlay before clicking start-chat, and attach waiter before clicking (KI-44/49).
+          await closeChatGreetDialog(page, { wait: false, clickElement: clickTaskElement })
+          const createAddFriendWaiter = () => {
+            const responsePromise = page.waitForResponse(
+              response =>
+                response.url().startsWith('https://www.zhipin.com/wapi/zpgeek/friend/add.json') &&
+                response.url().includes(`jobId=${targetJobData.jobInfo.encryptId}`)
+            )
+            responsePromise.catch(() => {})
+            return async () => {
+              const addFriendResponse = await responsePromise
+              await sleepWithRandomDelay(3000)
+              try {
+                return await addFriendResponse.json()
+              } catch (err) {
+                await sleep(2000)
+                if (page.url().startsWith('https://www.zhipin.com/web/geek/chat')) {
+                  throw new Error('PAGE_JUMPED_TO_CHAT_PAGE')
+                }
+                throw err
+              }
+            }
+          }
+          const initialAddFriendWaiter = createAddFriendWaiter()
           //#region click the chat button
           await checkJobResponses()
           runBudget?.checkpoint()
@@ -1740,33 +1756,8 @@ async function toRecommendPage (hooks) {
           autoStartChatEventBus.emit('CHAT_CONFIRMATION', true)
           beginChatConfirmation(page)
           await clickTaskElement(page, startChatButtonProxy)
-
-          const waitAddFriendResponse = async () => {
-            const addFriendResponse = await page.waitForResponse(
-              response => {
-                if (
-                  response.url().startsWith('https://www.zhipin.com/wapi/zpgeek/friend/add.json') && response.url().includes(`jobId=${targetJobData.jobInfo.encryptId}`)
-                ) {
-                  return true
-                }
-                return false
-              }
-            );
-            await sleepWithRandomDelay(3000)
-            let res
-            try {
-              res = await addFriendResponse.json()
-              return res
-            }
-            catch(err) {
-              await sleep(2000)
-              if (page.url().startsWith('https://www.zhipin.com/web/geek/chat')) {
-                throw new Error('PAGE_JUMPED_TO_CHAT_PAGE')
-              }
-              else {
-                throw err
-              }
-            }
+          const waitAddFriendResponse = async (waiter = initialAddFriendWaiter) => {
+            return await waiter()
           }
           const waitAndHandleChatSuccess = async ({ hasGoToChatPage = false } = {}) => {
             dailyQuota.confirm(runAccountId, dailyOperation)
@@ -1799,10 +1790,15 @@ async function toRecommendPage (hooks) {
               }, { polling: 100 }, sourceUrlBeforeGreet)
               await sleepWithRandomDelay(2000)
             }
-            const closeDialogButtonProxy = await page.$('.greet-boss-dialog .greet-boss-footer .cancel-btn')
-            if (closeDialogButtonProxy) {
-              await clickTaskElement(page, closeDialogButtonProxy)
-              await sleepWithRandomDelay(2000)
+            if (typeof closeChatGreetDialog === 'function') {
+              const closedGreetDialog = await closeChatGreetDialog(page, {
+                wait: true,
+                timeout: 5000,
+                clickElement: typeof clickTaskElement === 'function' ? clickTaskElement : undefined
+              })
+              if (closedGreetDialog) {
+                await sleepWithRandomDelay(1500)
+              }
             }
           }
           const handleAddFriendResponse = async (res, { hasGoToChatPage = false } = {}) => {
@@ -1825,8 +1821,9 @@ async function toRecommendPage (hooks) {
               })
               const confirmButton = await page.waitForSelector('.chat-block-dialog .chat-block-footer .sure-btn')
               await checkJobResponses()
+              const waitNext = createAddFriendWaiter()
               await clickTaskElement(page, confirmButton)
-              const nextRes = await waitAddFriendResponse()
+              const nextRes = await waitNext()
               await handleAddFriendResponse(nextRes)
             }
             else if (
@@ -1839,8 +1836,9 @@ async function toRecommendPage (hooks) {
               })
               const confirmButton = await page.waitForSelector(`xpath///*[contains(@class, "chat-block-dialog")]//*[contains(@class, "chat-block-footer")]//*[contains(text(), "继续")]`)
               await checkJobResponses()
+              const waitNext = createAddFriendWaiter()
               await clickTaskElement(page, confirmButton)
-              const nextRes = await waitAddFriendResponse()
+              const nextRes = await waitNext()
               await handleAddFriendResponse(nextRes)
             }
             else if (

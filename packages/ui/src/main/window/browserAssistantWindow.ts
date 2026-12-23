@@ -6,6 +6,7 @@ import {
   saveLastUsedAndAvailableBrowserInfo
 } from '../flow/DOWNLOAD_DEPENDENCIES/utils/browser-history'
 import { openBrowserDownloadWindow } from '../features/open-browser-download-window'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let browserAssistantWindow: BrowserWindow | null = null
 
@@ -38,8 +39,9 @@ export function createBrowserAssistantWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, browserAssistantWindow)
   browserAssistantWindow!.setAlwaysOnTop(true, 'normal')
   browserAssistantWindow!.focus()
   browserAssistantWindow!.setAlwaysOnTop(false)

@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron'
 import path from 'path'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let llmConfigWindow: BrowserWindow | null = null
 export function createLlmConfigWindow(
@@ -20,8 +21,9 @@ export function createLlmConfigWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, llmConfigWindow)
 
   llmConfigWindow.on('ready-to-show', () => {
     llmConfigWindow!.show()

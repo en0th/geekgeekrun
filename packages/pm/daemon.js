@@ -34,6 +34,9 @@ const { tmpdir } = require('os')
 const { randomUUID } = require('crypto')
 const { isSuccessfulTaskExit, requiresManualTaskRestart } = require('./task-exit.cjs')
 const { forceStopOwnedWorker } = require('./process-tree.cjs')
+const { startLivenessSupervisor } = require('./liveness-supervisor.cjs')
+const { recordRunOutcome, shouldTripRestartLimit } = require('./restart-breaker.cjs')
+const { readProcessStartTime } = require('@geekgeekrun/utils/process-identity.cjs')
 const { writeJsonAtomicSync } = require('@geekgeekrun/utils/atomic-file.cjs')
 
 const ipcWritePipe = fs.createWriteStream(null, { fd: 3 })
@@ -47,6 +50,7 @@ const ipcSocketPath = process.platform === 'win32'
     : path.join(tmpdir(), `${ipcSocketName}.sock`)
 
 const workers = new Map(); // workerId -> { process, status, restartCount, socket, latestScreenshot, latestScreenshotAt }
+const recentShortRunsByWorker = new Map(); // workerId -> number[] (crash loop circuit breaker)
 const userProcessClients = new Set(); // GUI客户端连接集合
 const stoppedWorkers = new Set(); // 被用户主动停止的workerId集合，用于防止竞态条件
 const pidToProcessInfoMap = new Map()
@@ -279,12 +283,22 @@ function handleMessage(socket, message) {
 
   const workerId = message.workerId;
   const workerInfo = workers.get(workerId);
-  if (['worker-to-gui-message', 'worker-screenshot', 'check-should-exit', 'check-should-yield'].includes(message.type) &&
+  if (['worker-heartbeat', 'worker-to-gui-message', 'worker-screenshot', 'check-should-exit', 'check-should-yield'].includes(message.type) &&
     (!workerInfo || message.workerInstance !== workerInfo.instance)) {
     sendResponse(socket, _callbackUuid, { workerId, shouldExit: true, shouldYield: true, staleInstance: true })
     return
   }
+  if (workerInfo && ['worker-heartbeat', 'worker-to-gui-message', 'worker-screenshot', 'check-should-exit', 'check-should-yield'].includes(message.type)) {
+    workerInfo.lastHeartbeatAt = Date.now()
+    if (message.type === 'worker-heartbeat') {
+      workerInfo.heartbeatEnabled = true
+    }
+  }
   switch (message.type) {
+    case 'worker-heartbeat': {
+      sendResponse(socket, _callbackUuid, { success: true, workerId })
+      return
+    }
     case 'stop-owned-workers': {
       const ids = [...(socketToWorkerIdSetMap.get(socket) || [])]
       void Promise.all(ids.map(id => stopWorker(id, socket))).then(() =>
@@ -425,6 +439,25 @@ function handleMessage(socket, message) {
       return
     }
 
+    case 'skip-timed-rest': {
+      const target = workers.get(message.workerId);
+      let delivered = false;
+      if (target?.process && target.process.connected) {
+        try {
+          target.process.send({ type: 'SKIP_TIMED_REST' });
+          delivered = true;
+        } catch (err) {
+          console.error(`通知工具进程 ${message.workerId} 结束休息失败:`, err);
+        }
+      }
+      sendResponse(socket, _callbackUuid, {
+        success: delivered,
+        delivered,
+        workerId: message.workerId
+      });
+      return
+    }
+
     case 'get-status': {
       const status = getWorkersStatus();
       sendResponse(socket, _callbackUuid, {
@@ -493,13 +526,30 @@ function startWorker({ workerId, command, args, env, ownerSocket }, restartCount
         return
       }
 
-      const shouldRestart = !shuttingDown && !workerInfo.stopping && !isSuccessfulTaskExit(workerId, code) &&
+      const nowMs = Date.now()
+      const runDurationMs = Math.max(0, nowMs - (workerInfo.startTime || nowMs))
+      const updatedShortRuns = recordRunOutcome(
+        recentShortRunsByWorker.get(workerId) || [],
+        nowMs,
+        runDurationMs
+      )
+      recentShortRunsByWorker.set(workerId, updatedShortRuns)
+      const restartLimitTripped =
+        !stoppedWorkers.has(workerId) &&
+        !workerInfo.stopping &&
+        shouldTripRestartLimit(updatedShortRuns, nowMs)
+
+      const shouldRestart = !shuttingDown && !workerInfo.stopping && !restartLimitTripped &&
+        !isSuccessfulTaskExit(workerId, code) &&
         !requiresManualTaskRestart(workerId, code) && !noAutoRestartExitCodeSet.has(code)
       // 使用当前的 restartCount 加1，而不是从 workerInfo 中取（因为可能已经被删除）
       const restartCount = (workerInfo.restartCount || 0) + 1;
 
       if (workers.get(workerId) === workerInfo) workers.delete(workerId);
       const willRestart = shouldRestart && !stoppedWorkers.has(workerId)
+      if (restartLimitTripped) {
+        console.error(`工具进程 ${workerId} 短时间内连续崩溃已触发熔断，停止自动重启`)
+      }
       if (QUEUED_WORKER_IDS.has(workerId)) {
         recordTaskHistory(
           workerInfo,
@@ -517,7 +567,8 @@ function startWorker({ workerId, command, args, env, ownerSocket }, restartCount
         code: code,
         signal: signal,
         restarting: shouldRestart && !stoppedWorkers.has(workerId),
-        restartCount: restartCount
+        restartCount: restartCount,
+        restartLimitTripped
       });
 
       // 如果进程意外退出（非正常停止），且不在停止列表中，自动重启
@@ -578,6 +629,9 @@ function startWorker({ workerId, command, args, env, ownerSocket }, restartCount
     process: workerProcess,
     status: 'running',
     startTime: Date.now(),
+    osStartTime: readProcessStartTime(workerProcess.pid),
+    lastHeartbeatAt: Date.now(),
+    heartbeatEnabled: false,
     restartCount, // 使用传入的重启次数
     runtimeStorage: {
       stepStatusMapByStepId: {}
@@ -635,7 +689,9 @@ function stopWorker(workerId, ownerSocket) {
     workerInfo.process.once('close', resolve)
   })
   workerInfo.stopTimer = setTimeout(() => {
-    void forceStopOwnedWorker(workerInfo.process).catch(() => workerInfo.process.kill('SIGKILL'))
+    void forceStopOwnedWorker(workerInfo.process, {
+      expectedStartTime: workerInfo.osStartTime || workerInfo.startTime
+    }).catch(() => workerInfo.process.kill('SIGKILL'))
   }, STOP_TIMEOUT_MS)
   workerInfo.stopTimer.unref()
 
@@ -753,10 +809,28 @@ new Promise((resolve, reject) => {
   });
 })
 
+const livenessSupervisor = startLivenessSupervisor({
+  listTasks: () =>
+    [...workers.values()]
+      .filter((w) => w.heartbeatEnabled && !w.stopping)
+      .map((w) => ({ workerId: w.workerId, lastHeartbeatAt: w.lastHeartbeatAt || w.startTime })),
+  onResumeFromSuspend: (resumedAt) => {
+    console.log('检测到系统休眠恢复，重置所有运行中任务的心跳基线')
+    for (const w of workers.values()) {
+      w.lastHeartbeatAt = resumedAt
+    }
+  },
+  onUnresponsive: (workerId) => {
+    console.error(`工具进程 ${workerId} 心跳超时判定失能，主动回收释放队列槽位`)
+    void stopWorker(workerId)
+  }
+})
+
 // Stop new dispatches first, then let each owned worker finish its browser cleanup.
 async function shutdownDaemon() {
   if (shuttingDown) return
   shuttingDown = true
+  livenessSupervisor.stop()
   clearTimeout(idleShutdownTimer)
   taskQueue.length = 0
   for (const { timer } of restartTimers.values()) clearTimeout(timer)

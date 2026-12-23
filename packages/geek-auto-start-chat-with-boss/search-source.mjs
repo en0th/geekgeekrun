@@ -126,11 +126,15 @@ export async function readSearchScope(page) {
 export function buildPositionSearchUrl(source, currentUrl, scope = {}) {
   const [keyword, codes] = searchSourceIdentity(source)
   const previous = new URL(currentUrl)
-  const url = new URL('https://www.zhipin.com/web/geek/job')
-  for (const key of ['city', 'scale', 'stage', 'salary', 'experience', 'degree', 'industry', 'jobType']) {
+  const rawJobType = previous.searchParams.get('jobType')
+  // Full-time (1901) uses the default /web/geek/job path; intern (1902) / part-time (1903) use /web/geek/jobs.
+  const effectiveJobType = rawJobType && rawJobType !== '1901' ? rawJobType : null
+  const url = new URL(effectiveJobType ? 'https://www.zhipin.com/web/geek/jobs' : 'https://www.zhipin.com/web/geek/job')
+  for (const key of ['city', 'scale', 'stage', 'salary', 'experience', 'degree', 'industry']) {
     const value = previous.searchParams.get(key)
     if (value) url.searchParams.set(key, value)
   }
+  if (effectiveJobType) url.searchParams.set('jobType', effectiveJobType)
   if (!url.searchParams.has('city') && /^\d{9}$/.test(String(scope.city))) url.searchParams.set('city', String(scope.city))
   url.searchParams.set('query', keyword)
   if (codes.length) url.searchParams.set('position', codes.join(','))

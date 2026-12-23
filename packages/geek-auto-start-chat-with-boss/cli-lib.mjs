@@ -580,6 +580,15 @@ export function buildCollectConfigFromCli(args = {}, baseConfig = {}) {
   const degreeFilter = args.degree ? resolveFilterCode('degree', args.degree) : null
   const scaleFilter = args.scale ? resolveFilterCode('scale', args.scale) : null
   const stageFilter = args.stage ? resolveFilterCode('stage', args.stage) : null
+  const rawJobTypes = (args['job-type'] ?? args.jobType) != null
+    ? String(args['job-type'] ?? args.jobType).split(/[,，、\s]+/).filter(Boolean)
+    : []
+  const jobTypeFilters = [...new Map(
+    rawJobTypes.map(item => {
+      const resolved = resolveFilterCode('jobType', item)
+      return [resolved.code, resolved]
+    })
+  ).values()]
 
   const runBudget = normalizeRunBudget({
     requests: args['max-requests'] ?? DEFAULT_RUN_BUDGET.requests,
@@ -612,7 +621,7 @@ export function buildCollectConfigFromCli(args = {}, baseConfig = {}) {
       industryList: []
     },
     requiredJobConditions: {
-      jobNatures: [],
+      jobNatures: jobTypeFilters.map(item => item.name),
       degrees: degreeFilter ? [degreeFilter.name] : [],
       industries: [],
       financingStages: stageFilter ? [stageFilter.name] : [],
@@ -641,7 +650,8 @@ export function buildCollectConfigFromCli(args = {}, baseConfig = {}) {
         experience: expFilter,
         degree: degreeFilter,
         scale: scaleFilter,
-        stage: stageFilter
+        stage: stageFilter,
+        jobType: jobTypeFilters.length <= 1 ? (jobTypeFilters[0] ?? null) : jobTypeFilters
       },
       budget: runBudget
     }

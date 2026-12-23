@@ -3,7 +3,9 @@ import { saveGptCompletionRequestRecord } from '@geekgeekrun/sqlite-plugin/dist/
 export enum RequestSceneEnum {
   testing = 1,
   readNoReplyAutoReminder = 2,
-  geekAutoStartChatWithBoss = 3
+  geekAutoStartWithBoss = 3,
+  resumeImport = 4,
+  resumeEditing = 5
 }
 
 let dbInitPromise

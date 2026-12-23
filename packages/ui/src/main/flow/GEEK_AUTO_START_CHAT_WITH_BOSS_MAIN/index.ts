@@ -10,6 +10,7 @@ import {
 import { sleep } from '@geekgeekrun/utils/sleep.mjs'
 import { readRunSettings } from '@geekgeekrun/geek-auto-start-chat-with-boss/run-settings.mjs'
 import { sqlitePluginOptionsForConfig } from '@geekgeekrun/geek-auto-start-chat-with-boss/job-comparison-scope.mjs'
+import { buildFilterConditionSnapshotFromConfig } from '@geekgeekrun/geek-auto-start-chat-with-boss/filter-condition-snapshot.mjs'
 import { AUTO_CHAT_ERROR_EXIT_CODE } from '../../../common/enums/auto-start-chat'
 import attachListenerForKillSelfOnParentExited from '../../utils/attachListenerForKillSelfOnParentExited'
 import minimist from 'minimist'
@@ -44,7 +45,10 @@ const initPlugins = (hooks) => {
       readRunConfigFile(name)
     ])
   )
-  new SqlitePlugin(getPublicDbFilePath(), sqlitePluginOptionsForConfig(config)).apply(hooks)
+  new SqlitePlugin(getPublicDbFilePath(), {
+    ...sqlitePluginOptionsForConfig(config),
+    filterConditionSnapshot: buildFilterConditionSnapshotFromConfig(config)
+  }).apply(hooks)
   // new PeriodPushCurrentPageScreenshotPlugin().apply(hooks)
   new CookieInvalidHandlePlugin().apply(hooks)
 }
@@ -90,6 +94,16 @@ const runAutoChat = async () => {
     }
   })
   process.env.PUPPETEER_EXECUTABLE_PATH = puppeteerExecutable.executablePath
+  const { skipCurrentRest } = await import('@geekgeekrun/geek-auto-start-chat-with-boss/sage-time.mjs')
+  const onSkipTimedRestMessage = (msg: unknown) => {
+    if ((msg as { type?: string } | null)?.type === 'SKIP_TIMED_REST') {
+      skipCurrentRest()
+    }
+  }
+  process.on('message', onSkipTimedRestMessage)
+  process.once('exit', () => {
+    process.off('message', onSkipTimedRestMessage)
+  })
   const {
     initPuppeteer,
     mainLoop,
@@ -228,12 +242,13 @@ const runAutoChat = async () => {
     newChatWillStartup: new AsyncSeriesHook(['positionInfoDetail']),
     newChatStartup: new AsyncSeriesHook<[unknown, unknown]>(['positionInfoDetail', 'chatRunningContext']),
     jobMarkedAsNotSuit: new AsyncSeriesHook<[unknown, { markOp?: number } | undefined]>(['positionInfoDetail', 'markDetail']),
+    aiJobMatchEvaluated: new AsyncSeriesHook<[Record<string, unknown>]>(['matchRecord']),
     noPositionFoundForCurrentJob: new SyncHook(),
     noPositionFoundAfterTraverseAllJob: new SyncHook(),
     errorEncounter: new SyncHook(['errorInfo']),
     encounterEmptyRecommendJobList: new AsyncSeriesHook(['args']),
-    sageTimeEnter: new AsyncSeriesHook<[{ until?: number }]>(['args']),
-    sageTimeExit: new AsyncSeriesHook(['args']),
+    sageTimeEnter: new AsyncSeriesHook<[{ startedAt?: number; until?: number; minutes?: number; durationMs?: number }]>(['args']),
+    sageTimeExit: new AsyncSeriesHook<[{ skipped?: boolean } | undefined]>(['args']),
     // between jobs; see yieldIfRequested
     checkpoint: new AsyncSeriesHook<[]>([])
   }
@@ -264,12 +279,15 @@ const runAutoChat = async () => {
     )
   )
   hooks.sageTimeEnter.tapPromise('TaskProgress', async (data) => {
-    taskProgress.setExtras({ restUntil: data?.until || 0 })
+    taskProgress.setExtras({
+      restStartedAt: data?.startedAt || Date.now(),
+      restUntil: data?.until || 0
+    })
     taskProgress.update(undefined, '定时休息中，到时会重新检查运行条件后继续', 'resting')
   })
-  hooks.sageTimeExit.tapPromise('TaskProgress', async () => {
-    taskProgress.setExtras({ restUntil: 0 })
-    taskProgress.update(undefined, '休息结束，继续查找')
+  hooks.sageTimeExit.tapPromise('TaskProgress', async (data) => {
+    taskProgress.setExtras({ restStartedAt: 0, restUntil: 0 })
+    taskProgress.update(undefined, data?.skipped ? '已手动结束休息，继续查找' : '休息结束，继续查找')
   })
 
   autoStartChatEventBus.once('LOGIN_STATUS_INVALID', () => {})
@@ -481,6 +499,18 @@ export const waitForProcessHandShakeAndRunAutoChat = async () => {
       needCallback: true
     }
   )
+  const sendHeartbeat = () => {
+    void Promise.resolve(
+      sendToDaemon({
+        type: 'worker-heartbeat',
+        workerId: process.env.GEEKGEEKRUND_WORKER_ID
+      })
+    ).catch(() => {})
+  }
+  sendHeartbeat()
+  const heartbeatTimer = setInterval(sendHeartbeat, 15_000)
+  heartbeatTimer.unref?.()
+  process.once('exit', () => clearInterval(heartbeatTimer))
   sendToDaemon({
     type: 'worker-to-gui-message',
     workerId: process.env.GEEKGEEKRUND_WORKER_ID,

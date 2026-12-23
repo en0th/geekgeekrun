@@ -47,4 +47,16 @@ export class MarkAsNotSuitLog {
     nullable: true
   })
   jobSource?: JobSource;
+
+  @Column({
+    type: 'varchar',
+    nullable: true
+  })
+  notSuitReasons?: string;
+
+  @Column({
+    type: 'varchar',
+    nullable: true
+  })
+  filterConditionSnapshotId?: string;
 }

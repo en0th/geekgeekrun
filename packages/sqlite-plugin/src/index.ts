@@ -34,7 +34,11 @@ import {
   getNotSuitMarkRecordsInLastSomeDays,
   getChatStartupRecordsInLastSomeDays,
   getBossIdsByJobIds,
-  saveJobHireStatusRecord
+  saveJobHireStatusRecord,
+  ensureFilterConditionSnapshot,
+  saveAiJobMatchRecord,
+  getAiFilterCacheEntries,
+  upsertAiFilterCacheEntries
 } from "./handlers";
 import { UpdateChatStartupLogTable1729182577167 } from "./migrations/1729182577167-UpdateChatStartupLogTable";
 import minimist from 'minimist'
@@ -54,6 +58,13 @@ import { IndexAccountHistory1792454700000 } from './migrations/1792454700000-Ind
 import { AddJobRunScope1792630000000 } from './migrations/1792630000000-AddJobRunScope'
 import { AddJobImportRecord1792630100000 } from './migrations/1792630100000-AddJobImportRecord'
 import { ExtendJobImportRecord1792630200000 } from './migrations/1792630200000-ExtendJobImportRecord'
+import { AddLlmModelTableAndHash1795000000000 } from './migrations/1795000000000-AddLlmModelTableAndHash'
+import { AddFilterConditionSnapshot1795000001000 } from './migrations/1795000001000-AddFilterConditionSnapshot'
+import { AddAiFilterCacheAndMatchInsight1795000002000 } from './migrations/1795000002000-AddAiFilterCacheAndMatchInsight'
+import { LlmModel } from './entity/LlmModel'
+import { FilterConditionSnapshot } from './entity/FilterConditionSnapshot'
+import { AiFilterVerificationCache } from './entity/AiFilterVerificationCache'
+import { AiJobMatchRecord } from './entity/AiJobMatchRecord'
 import { FavoriteFolder } from "./entity/FavoriteFolder";
 import { FavoriteJob } from "./entity/FavoriteJob";
 import { JobHireStatusLog } from "./entity/JobHireStatusLog";
@@ -87,6 +98,10 @@ export function initDb(dbFilePath, options?: { logging?: boolean }) {
       VMarkAsNotSuitLog,
       ChatMessageRecord,
       LlmModelUsageRecord,
+      LlmModel,
+      FilterConditionSnapshot,
+      AiFilterVerificationCache,
+      AiJobMatchRecord,
       JobHireStatusRecord,
       FavoriteFolder,
       FavoriteJob,
@@ -108,7 +123,10 @@ export function initDb(dbFilePath, options?: { logging?: boolean }) {
       IndexAccountHistory1792454700000,
       AddJobRunScope1792630000000,
       AddJobImportRecord1792630100000,
-      ExtendJobImportRecord1792630200000
+      ExtendJobImportRecord1792630200000,
+      AddLlmModelTableAndHash1795000000000,
+      AddFilterConditionSnapshot1795000001000,
+      AddAiFilterCacheAndMatchInsight1795000002000
     ],
     migrationsRun: true
   });
@@ -122,13 +140,36 @@ export default class SqlitePlugin {
   comparisonScope: string | null;
   comparisonStartedEmpty = false;
   captureNetworkDetails: boolean;
+  filterConditionSnapshot: unknown;
+  private filterConditionSnapshotIdPromise: Promise<string | undefined> | null = null;
 
-  constructor(dbFilePath, { collectOnlyMatched = false, comparisonScope = null as string | null, captureNetworkDetails = true } = {}) {
+  constructor(
+    dbFilePath,
+    {
+      collectOnlyMatched = false,
+      comparisonScope = null as string | null,
+      captureNetworkDetails = true,
+      filterConditionSnapshot = null as unknown,
+      runRecordId = undefined as number | undefined
+    } = {}
+  ) {
     this.initPromise = initDb(dbFilePath);
-    this.runRecordId = minimist(process.argv.slice(2))['run-record-id'] ?? 0
+    this.runRecordId = runRecordId ?? minimist(process.argv.slice(2))['run-record-id'] ?? 0
     this.collectOnlyMatched = collectOnlyMatched
     this.comparisonScope = comparisonScope
     this.captureNetworkDetails = captureNetworkDetails
+    this.filterConditionSnapshot = filterConditionSnapshot
+  }
+
+  private async resolveFilterConditionSnapshotId(ds: DataSource): Promise<string | undefined> {
+    if (!this.filterConditionSnapshot) return undefined
+    if (!this.filterConditionSnapshotIdPromise) {
+      this.filterConditionSnapshotIdPromise = ensureFilterConditionSnapshot(
+        ds,
+        this.filterConditionSnapshot
+      ).catch(() => undefined)
+    }
+    return await this.filterConditionSnapshotIdPromise
   }
 
   userInfo = null
@@ -233,25 +274,45 @@ export default class SqlitePlugin {
       return Math.max(seed || 0, count)
     })
 
-    hooks.newChatStartup.tapPromise("SqlitePlugin", async (_jobInfo, { chatStartupFrom = ChatStartupFrom.AutoFromRecommendList, jobSource = undefined } = {}) => {
+    hooks.newChatStartup.tapPromise("SqlitePlugin", async (_jobInfo, { chatStartupFrom = ChatStartupFrom.AutoFromRecommendList, jobSource = undefined, filterConditionSnapshotId = undefined, filterConditionSnapshot = undefined } = {}) => {
       const ds = await this.initPromise;
+      const resolvedSnapshotId =
+        filterConditionSnapshotId ??
+        (filterConditionSnapshot ? undefined : await this.resolveFilterConditionSnapshotId(ds));
       return await saveChatStartupRecord(ds, _jobInfo, this.userInfo, {
         autoStartupChatRecordId: this.runRecordId,
         chatStartupFrom,
-        jobSource
+        jobSource,
+        filterConditionSnapshotId: resolvedSnapshotId,
+        filterConditionSnapshot
       });
     });
 
-    hooks.jobMarkedAsNotSuit.tapPromise("SqlitePlugin", async (_jobInfo, { markFrom = ChatStartupFrom.AutoFromRecommendList, markReason = undefined, extInfo = undefined, markOp = undefined, jobSource = undefined } = {}) => {
+    hooks.jobMarkedAsNotSuit.tapPromise("SqlitePlugin", async (_jobInfo, { markFrom = ChatStartupFrom.AutoFromRecommendList, markReason = undefined, extInfo = undefined, markOp = undefined, jobSource = undefined, notSuitReasons = undefined, filterConditionSnapshotId = undefined, filterConditionSnapshot = undefined } = {}) => {
       const ds = await this.initPromise;
+      const resolvedSnapshotId =
+        filterConditionSnapshotId ??
+        (filterConditionSnapshot ? undefined : await this.resolveFilterConditionSnapshotId(ds));
       return await saveMarkAsNotSuitRecord(ds, _jobInfo, this.userInfo, {
         autoStartupChatRecordId: this.runRecordId,
         markFrom,
         markReason,
         extInfo,
         markOp,
-        jobSource
+        jobSource,
+        notSuitReasons,
+        filterConditionSnapshotId: resolvedSnapshotId,
+        filterConditionSnapshot
       });
     });
+
+    hooks.aiJobMatchEvaluated?.tapPromise('SqlitePlugin', async (payload) => {
+      if (!payload?.encryptJobId) return
+      const ds = await this.initPromise
+      await saveAiJobMatchRecord(ds, {
+        ...payload,
+        runRecordId: this.runRecordId || null
+      })
+    })
   }
 }

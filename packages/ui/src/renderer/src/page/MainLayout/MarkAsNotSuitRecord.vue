@@ -4,11 +4,20 @@
       dataset="markAsNotSuitLog"
       :columns="columns"
       :stats-preset="runDataStatsPresets.markAsNotSuitLog"
-      :actions-width="180"
+      :actions-width="250"
       empty-text="按处理方式跳过或标记的岗位会出现在这里"
       :empty-action="{ label: '去配置找岗位', page: 'auto' }"
       class="flex-1"
     >
+      <template #cell-jobName="{ row }">
+        <span>{{ row.jobName }}</span>
+        <AiMatchInsight
+          :score="row.aiMatchScore"
+          :status="row.aiMatchStatus"
+          :explain="row.aiMatchExplain"
+          :reason="row.aiMatchReason"
+        />
+      </template>
       <template #cell-markReason="{ row }">
         <strong>{{ markReasonLabel(row) }}</strong>
         <pre v-if="formatMarkReason(row)" class="m-0 of-auto">{{ formatMarkReason(row) }}</pre>
@@ -16,6 +25,14 @@
       <template #actions="{ row }">
         <ElButton link type="primary" size="small" @click="handleViewJobSnapshotButtonClick(row)"
           >当时详情</ElButton
+        >
+        <ElButton
+          v-if="row.filterConditionSnapshot"
+          link
+          type="primary"
+          size="small"
+          @click="handleViewFilterConditionClick(row)"
+          >当时条件</ElButton
         >
         <ElButton
           link
@@ -38,6 +55,9 @@
         "
       />
     </ElDrawer>
+    <ElDrawer v-model="filterDrawerVisible" title="当时筛选条件" size="460px" append-to-body>
+      <FilterConditionViewer :content="selectedFilterSnapshot" />
+    </ElDrawer>
   </div>
 </template>
 
@@ -46,6 +66,8 @@ import { ref } from 'vue'
 import { ElButton, ElDrawer } from 'element-plus'
 import { type VMarkAsNotSuitLog } from '@geekgeekrun/sqlite-plugin/src/entity/VMarkAsNotSuitLog'
 import JobInfoSnapshot from '../../features/JobInfoSnapshot/index.vue'
+import FilterConditionViewer from '../../features/FilterConditionViewer/index.vue'
+import AiMatchInsight from '../../features/AiMatchInsight/index.vue'
 import RunDataTable from '../../features/RunDataTable/index.vue'
 import { runDataStatsPresets } from '../../features/RunDataTable/stats-presets'
 import { enumLabel, formatSalary } from '../../features/RunDataTable/format'
@@ -87,6 +109,15 @@ const selectedJobInfoForViewSnapshot = ref<VMarkAsNotSuitLog | null>(null)
 function handleViewJobSnapshotButtonClick(record: VMarkAsNotSuitLog) {
   selectedJobInfoForViewSnapshot.value = record
   drawVisibleModelValue.value = true
+}
+
+const filterDrawerVisible = ref(false)
+const selectedFilterSnapshot = ref<string | null>(null)
+
+function handleViewFilterConditionClick(record: Record<string, unknown>) {
+  selectedFilterSnapshot.value =
+    typeof record?.filterConditionSnapshot === 'string' ? record.filterConditionSnapshot : null
+  filterDrawerVisible.value = true
 }
 
 function parseExtInfo(row: VMarkAsNotSuitLog) {

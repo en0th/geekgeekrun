@@ -110,17 +110,25 @@ test('CLI import --dry-run and collect --dry-run enforce validation and strict c
 
   const dryCollect = await captureCli([
     'collect', '--keyword', 'AI Agent', '--city', '上海市', '--position', '100109',
-    '--company', '字节跳动，阿里巴巴', '--salary', '406', '--stage', '807', '--dry-run', '--json'
+    '--company', '字节跳动，阿里巴巴', '--salary', '406', '--stage', '807', '--job-type', '实习', '--dry-run', '--json'
   ], { readBaseConfig: () => ({}) })
   assert.equal(dryCollect.code, 0)
   const plan = JSON.parse(dryCollect.out)
   assert.equal(plan.mode, 'collect')
   assert.deepEqual(plan.city, { name: '上海', code: '101020100' })
   assert.deepEqual(plan.companies, ['字节跳动', '阿里巴巴'])
+  assert.deepEqual(plan.filters.jobType, { name: '实习', code: '1902' })
   assert.match(plan.scopeSignature, /^v1:[a-f0-9]{64}$/)
 
-  const built = buildCollectConfigFromCli({ keyword: 'Python', city: '上海' })
+  const built = buildCollectConfigFromCli({ keyword: 'Python', city: '上海', 'job-type': '1902,1903' })
   assert.equal(built.config['boss.json'].autoChatRunMode, 'collect')
+  assert.deepEqual(built.config['boss.json'].requiredJobConditions.jobNatures, ['实习', '兼职'])
+
+  const badJobType = await captureCli(['collect', '--keyword', 'Python', '--job-type', '未知类型', '--dry-run'], {
+    readBaseConfig: () => ({})
+  })
+  assert.equal(badJobType.code, 1)
+  assert.match(badJobType.err, /无法识别/)
 
   const badCity = await captureCli(['collect', '--keyword', 'Python', '--city', '无效城市', '--dry-run'], {
     readBaseConfig: () => ({})

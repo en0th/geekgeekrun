@@ -1,3 +1,4 @@
+import { parseLlmJson } from '@geekgeekrun/geek-auto-start-chat-with-boss/llm-json.mjs'
 const copy = value => JSON.parse(JSON.stringify(value))
 // request settings live on each llm.json entry; the settings page edits them once for both models
 export const AI_REQUEST_DEFAULTS = { requestTimeoutSeconds: 120, maxRetries: 3, thinkingEnabled: true }
@@ -20,7 +21,7 @@ export function aiRequestSettings(model = {}) {
 // options for packages/utils/gpt-request.mjs completes()
 export function completionOptions(model) {
   const settings = aiRequestSettings(model)
-  return {
+  const opts = {
     baseURL: model.providerCompleteApiUrl,
     apiKey: model.providerApiSecret,
     model: model.model,
@@ -28,6 +29,10 @@ export function completionOptions(model) {
     maxRetries: settings.maxRetries,
     thinking: settings.thinkingEnabled
   }
+  if (typeof model.reasoningEffort === 'string' && model.reasoningEffort.trim()) {
+    opts.reasoningEffort = model.reasoningEffort.trim()
+  }
+  return opts
 }
 // a new model starts as DeepSeek's deepseek-v4-pro; only the API key needs filling in
 export const DEFAULT_MODEL = { preset: 'deepseek', model: 'deepseek-v4-pro', providerCompleteApiUrl: 'https://api.deepseek.com/v1' }
@@ -82,8 +87,8 @@ export function validModels(list) {
   return ''
 }
 export function parseAiMessage(content) {
-  if (typeof content !== 'string') throw new Error('AI返回了空消息')
-  const value = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))?.response
+  if (typeof content !== 'string' || !content.trim()) throw new Error('AI返回了空消息')
+  const value = parseLlmJson(content)?.response
   if (typeof value !== 'string' || !value.trim()) throw new Error('AI返回了空消息')
   const text = value.trim().replace(/。$/, '')
   if (!text) throw new Error('AI返回了空消息')

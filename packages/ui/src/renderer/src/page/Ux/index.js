@@ -7,6 +7,8 @@ import { actualRunFacts } from "../../../../common/run-config-facts.mjs";
 import { sourceRotationLabel } from "../../../../common/source-rotation-options.mjs";
 import { reorderEnabledSources } from "../../../../common/source-order.mjs";
 import SourceOrderList from "./SourceOrderList.vue";
+import FilterStatusDot from "../../components/FilterStatusDot.vue";
+import { formatSalaryYuanHint, matchesMultiPeriodSalary, normalizeExtraSalaryPeriods } from "@geekgeekrun/geek-auto-start-chat-with-boss/salary-filter.mjs";
 import { experienceSelectionLabels, experienceSelectionCodes, matchesExperience, escapeKeyword, keywordPattern, allKeywordPattern, normalizeRequiredJobConditions, requiredJobConditionReasons, JOB_NATURE_OPTIONS, DEGREE_OPTIONS } from "@geekgeekrun/geek-auto-start-chat-with-boss/job-filter-config.mjs";
 import { parseSalaryDetails, matchesSalaryDetails } from "@geekgeekrun/utils/job-values.cjs";
 import { normalizeCitySelection, matchesCitySelection } from "@geekgeekrun/geek-auto-start-chat-with-boss/city-filter.mjs";
@@ -46,6 +48,12 @@ const CompanyLibrary = lazyComponent(() => import("../MainLayout/CompanyLibrary.
 const StartChatRecord = lazyComponent(() => import("../MainLayout/StartChatRecord.vue"));
 const MarkAsNotSuitRecord = lazyComponent(() => import("../MainLayout/MarkAsNotSuitRecord.vue"));
 const FavoriteJobs = lazyComponent(() => import("../MainLayout/FavoriteJobs.vue"));
+const JobTypePickerDialog = lazyComponent(() => import("../../features/JobTypePickerDialog.vue"));
+const OobeWizardDialog = lazyComponent(() => import("../../features/OobeWizard/OobeWizardDialog.vue"));
+const FilterExplanationDialog = lazyComponent(() => import("../../features/FilterExplanationDialog.vue"));
+const AiSearchGeneratorDialog = lazyComponent(() => import("../../features/AiSearchGeneratorDialog.vue"));
+const SkillInstallerDialog = lazyComponent(() => import("../../features/SkillInstallerDialog.vue"));
+import { shouldAutoOpenOobe, mergeOobeGoalIntoDraft } from "../../../../common/oobe-state.mjs";
 const ElImageViewer = lazyComponent(() => import("element-plus/es/components/image-viewer/index.mjs"));
 const ElTable = lazyComponent(() => import("element-plus/es/components/table/index.mjs"));
 const ElTableColumn = lazyComponent(() => import("element-plus/es/components/table/index.mjs").then(module => module.ElTableColumn));
@@ -518,7 +526,175 @@ export default Vue.defineComponent({
       taskPanel = ref(false),
       shortResume = ref(false);
     const taskProgress = ref({ auto: null, follow: null }),
-      progressClock = ref(Date.now());
+      progressClock = ref(Date.now()),
+      skippingRest = ref(false),
+      jobTypePicker = ref({ open: false, loaded: false, target: null, initialNames: [] }),
+      oobeWizard = ref({ open: false, loaded: false }),
+      filterExplanation = ref({ open: false, loaded: false }),
+      aiSearchGenerator = ref({ open: false, loaded: false }),
+      skillInstaller = ref({ open: false, loaded: false });
+    function openSkillInstaller() {
+      skillInstaller.value = { open: true, loaded: true };
+    }
+    function openFilterExplanation() {
+      filterExplanation.value = { open: true, loaded: true };
+    }
+    function openAiSearchGenerator() {
+      aiSearchGenerator.value = { open: true, loaded: true };
+    }
+    function applyAiSearchGeneration(gen) {
+      if (!gen || typeof gen !== "object") return;
+      const d = draft.value;
+      const mergeStrings = (targetArr, incoming) => {
+        const list = Array.isArray(targetArr) ? [...targetArr] : [];
+        const seen = new Set(list.map((s) => String(s).trim().toLowerCase()));
+        for (const v of incoming || []) {
+          const clean = String(v ?? "").trim();
+          if (!clean || seen.has(clean.toLowerCase())) continue;
+          seen.add(clean.toLowerCase());
+          list.push(clean);
+        }
+        return list;
+      };
+      if (Array.isArray(gen.searchKeywords) && gen.searchKeywords.length) {
+        const searchSource = d.sourceList?.find((s) => s.type === "search");
+        if (searchSource) {
+          searchSource.enabled = true;
+          searchSource.children ??= [];
+          const existingKw = new Set(
+            searchSource.children.map((c) => String(c?.keyword ?? "").trim().toLowerCase()).filter(Boolean),
+          );
+          for (const kw of gen.searchKeywords) {
+            if (existingKw.has(kw.toLowerCase())) continue;
+            const emptySlot = searchSource.children.find(
+              (c) => !String(c?.keyword ?? "").trim() && !(c?.positionCodes?.length),
+            );
+            if (emptySlot) {
+              emptySlot.keyword = kw;
+              emptySlot.enabled = true;
+            } else {
+              searchSource.children.push({ enabled: true, keyword: kw, positionCodes: [], jobType: null });
+            }
+            existingKw.add(kw.toLowerCase());
+          }
+        }
+      }
+      if (Array.isArray(gen.titles) && gen.titles.length) d.titles = mergeStrings(d.titles, gen.titles);
+      if (Array.isArray(gen.cities) && gen.cities.length) d.cities = mergeStrings(d.cities, gen.cities);
+      if (Array.isArray(gen.experience) && gen.experience.length) d.experience = mergeStrings(d.experience, gen.experience);
+      if (Array.isArray(gen.excludedWords) && gen.excludedWords.length) {
+        d.requiredConditions ??= normalizeRequiredJobConditions();
+        d.requiredConditions.excludedWords = mergeStrings(d.requiredConditions.excludedWords, gen.excludedWords);
+      }
+      if (gen.salary && ["month", "year", "day", "hour"].includes(gen.salary.unit)) {
+        d.unit = gen.salary.unit;
+        if (gen.salary.low != null) d.low = gen.salary.low;
+        if (gen.salary.high != null) d.high = gen.salary.high;
+      }
+      changed();
+      R.message({ type: "success", message: "已将 AI 生成的搜索词与筛选建议应用到当前草稿。" });
+    }
+    function openOobeWizard() {
+      oobeWizard.value = { open: true, loaded: true };
+    }
+    function handleOobeComplete(payload) {
+      oobeWizard.value.open = false;
+      if (!payload || payload.skipped) return;
+      const merged = mergeOobeGoalIntoDraft(draft.value, payload.goal);
+      if (merged) {
+        changed();
+      }
+      navigate("auto");
+    }
+    function openJobTypePicker(targetObj) {
+      jobTypePicker.value = {
+        open: true,
+        loaded: true,
+        target: targetObj,
+        initialNames: Array.isArray(targetObj?.categories) ? [...targetObj.categories] : [],
+      };
+    }
+    function applyJobTypePicker(_pattern, names) {
+      const targetObj = jobTypePicker.value.target;
+      if (!targetObj || !Array.isArray(names) || !names.length) return;
+      const existing = Array.isArray(targetObj.categories) ? targetObj.categories : [];
+      const seen = new Set(existing.map((n) => String(n).trim().toLowerCase()));
+      const merged = [...existing];
+      for (const name of names) {
+        const clean = String(name ?? "").trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(clean);
+        }
+      }
+      targetObj.categories = merged;
+      if (targetObj.legacyNeedsReview?.includes("categories")) {
+        targetObj.legacyNeedsReview = targetObj.legacyNeedsReview.filter((k) => k !== "categories");
+      }
+      if (targetObj.legacyPatterns?.categories) {
+        delete targetObj.legacyPatterns.categories;
+      }
+      changed();
+    }
+    function formatRestCountdown(ms) {
+      const totalSec = Math.max(0, Math.ceil(ms / 1000));
+      const min = Math.floor(totalSec / 60);
+      const sec = totalSec % 60;
+      return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+    }
+    async function skipRestNow(workerId) {
+      if (skippingRest.value) return;
+      skippingRest.value = true;
+      try {
+        const res = await ipc("skip-timed-rest", workerId);
+        if (res?.delivered) {
+          R.message({ type: "success", message: "已通知任务立即结束休息，正在检查条件后继续。" });
+        } else {
+          R.message({ type: "info", message: "当前任务已不在休息状态。" });
+        }
+      } catch (error) {
+        R.message({ type: "error", message: "结束休息失败：" + error.message });
+      } finally {
+        skippingRest.value = false;
+      }
+    }
+    function restCountdownBlock(p, workerId, active) {
+      if (!active || p?.state !== "resting" || !p?.restUntil) return null;
+      const now = progressClock.value;
+      const remainingMs = Math.max(0, p.restUntil - now);
+      const totalMs =
+        p.restStartedAt && p.restUntil > p.restStartedAt
+          ? p.restUntil - p.restStartedAt
+          : Math.max(remainingMs, 1);
+      const percentage = Math.min(
+        100,
+        Math.max(0, Math.round(((totalMs - remainingMs) / totalMs) * 100)),
+      );
+      return h("div", { class: "ux-rest-banner", "data-testid": "timed-rest-banner" }, [
+        h("div", { class: "ux-rest-banner-head" }, [
+          h("span", { class: "ux-rest-banner-text" }, [
+            "定时休息中，剩余 ",
+            h("strong", { class: "ux-rest-countdown" }, formatRestCountdown(remainingMs)),
+            "；到时检查条件后继续。",
+          ]),
+          button("立即结束休息", () => skipRestNow(workerId), {
+            size: "small",
+            type: "primary",
+            plain: true,
+            disabled: skippingRest.value,
+            loading: skippingRest.value,
+          }),
+        ]),
+        E("ElProgress", {
+          percentage,
+          showText: false,
+          strokeWidth: 6,
+          status: remainingMs <= 0 ? "success" : undefined,
+        }),
+      ]);
+    }
     const progressTimer = setInterval(() => {
       progressClock.value = Date.now();
     }, 1000);
@@ -1886,6 +2062,15 @@ export default Vue.defineComponent({
           hasSalary && d.high != null
             ? d.high / (d.unit === "month" ? 1000 : 1)
             : null,
+        extraSalaryPeriods:
+          typeof normalizeExtraSalaryPeriods === "function"
+            ? normalizeExtraSalaryPeriods(d.extraSalaryPeriods)
+            : Array.isArray(d.extraSalaryPeriods)
+              ? d.extraSalaryPeriods
+              : [],
+        jobFilterMatchType: d.jobFilterMatchType === "ai" ? "ai" : "regex",
+        jobFilterLlmPrompt: String(d.jobFilterLlmPrompt ?? "").trim(),
+        jobFilterUseResume: Boolean(d.jobFilterUseResume),
         expectCompanies: clone(d.companies),
         blockCompanyNameRegExpStr: d.regexMode
           ? d.regexExclude
@@ -2640,11 +2825,108 @@ export default Vue.defineComponent({
             "aria-label": "薪资上限",
           }),
         ]),
+        formatSalaryYuanHint(sal.unit, sal.low, sal.high)
+          ? h("div", { class: "ux-hint ux-salary-yuan-hint" }, formatSalaryYuanHint(sal.unit, sal.low, sal.high))
+          : null,
+        !useField("salary")
+          ? h("details", { class: "ux-extra-salary-periods" }, [
+              h("summary", "同时接受其他计薪周期（如实习日薪 / 兼职时薪）"),
+              h(
+                "div",
+                { class: "ux-extra-salary-list" },
+                [
+                  ["day", "日薪（元/天）"],
+                  ["hour", "时薪（元/小时）"],
+                  ["month", "月薪（K/月）"],
+                  ["year", "年包（万/年）"],
+                ]
+                  .filter(([u]) => u !== sal.unit)
+                  .map(([u, periodLabel]) => {
+                    sal.extraSalaryPeriods ??= [];
+                    const existing = sal.extraSalaryPeriods.find((p) => p.unit === u);
+                    const togglePeriod = (enabled) => {
+                      const next = (sal.extraSalaryPeriods || []).filter((p) => p.unit !== u);
+                      if (enabled) next.push({ unit: u, enabled: true, low: null, high: null });
+                      sal.extraSalaryPeriods = next;
+                      changed();
+                    };
+                    const setBound = (boundKey, val) => {
+                      const item = (sal.extraSalaryPeriods || []).find((p) => p.unit === u);
+                      if (!item) return;
+                      item[boundKey] = val === "" || val == null ? null : Number(val);
+                      changed();
+                    };
+                    return h("div", { class: "ux-extra-salary-row", key: u }, [
+                      E(
+                        "ElCheckbox",
+                        {
+                          modelValue: Boolean(existing?.enabled),
+                          "onUpdate:modelValue": togglePeriod,
+                        },
+                        () => periodLabel,
+                      ),
+                      existing?.enabled
+                        ? h("div", { class: "ux-extra-salary-bounds" }, [
+                            E("ElInputNumber", {
+                              modelValue: existing.low ?? undefined,
+                              min: 0,
+                              controls: false,
+                              size: "small",
+                              placeholder: "下限",
+                              "onUpdate:modelValue": (v) => setBound("low", v),
+                            }),
+                            h("span", "—"),
+                            E("ElInputNumber", {
+                              modelValue: existing.high ?? undefined,
+                              min: 0,
+                              controls: false,
+                              size: "small",
+                              placeholder: "上限",
+                              "onUpdate:modelValue": (v) => setBound("high", v),
+                            }),
+                          ])
+                        : null,
+                    ]);
+                  }),
+              ),
+            ])
+          : null,
       ];
+      function resetFilterKey(obj, key) {
+        if (useField(key)) return;
+        if (key === "salary") {
+          obj.low = null;
+          obj.high = null;
+          obj.extraSalaryPeriods = [];
+        } else if (key === "activity") {
+          obj.activity = "不限";
+        } else {
+          obj[key] = [];
+          if (obj.legacyPatterns?.[key]) delete obj.legacyPatterns[key];
+          if (obj.legacyNeedsReview?.includes(key)) {
+            obj.legacyNeedsReview = obj.legacyNeedsReview.filter((k) => k !== key);
+          }
+        }
+        changed();
+      }
+      function statusDotFor(obj, key, label) {
+        const active =
+          key === "salary"
+            ? obj.low != null || obj.high != null || Boolean(obj.extraSalaryPeriods?.some((p) => p.enabled))
+            : key === "activity"
+              ? Boolean(obj.activity && obj.activity !== "不限")
+              : Boolean((Array.isArray(obj[key]) && obj[key].length) || obj.legacyPatterns?.[key]);
+        return h(FilterStatusDot, {
+          status: active ? "active" : "idle",
+          label,
+          onReset: () => resetFilterKey(obj, key),
+        });
+      }
       const content = [
         h("div", { class: "ux-form-row" }, [
           field(
             h("span", { class: "ux-filter-heading" }, [
+              statusDotFor(target, "titles", "岗位名称"),
               h("span", "想找什么岗位"),
               fieldLocation("titles", "岗位名称"),
             ]),
@@ -2663,7 +2945,10 @@ export default Vue.defineComponent({
             "titles",
           ),
           field(
-            "工作城市",
+            h("span", { class: "ux-filter-heading" }, [
+              statusDotFor(city, "cities", "工作城市"),
+              h("span", "工作城市"),
+            ]),
             inline([
               tags(city, "cities", cityOptions, {
                 disabled: useField("cities"),
@@ -2679,7 +2964,10 @@ export default Vue.defineComponent({
             "cities",
           ),
           field(
-            "期望薪资",
+            h("span", { class: "ux-filter-heading" }, [
+              statusDotFor(sal, "salary", "期望薪资"),
+              h("span", "期望薪资"),
+            ]),
             h("div", salaryChildren),
             "留空不限；支持只填下限或上限。",
             false,
@@ -2688,6 +2976,53 @@ export default Vue.defineComponent({
         ]),
         // a run setting kept in this task's own config, so it binds to the draft even when
         // salary is shared with the common conditions; not part of the common-condition editor
+        sharedMode
+          ? null
+          : h("details", { class: "ux-wide ux-extra-salary-periods" }, [
+              h("summary", "两阶段 AI 职位匹配（可选，支持结合脱敏简历）"),
+              h("div", { class: "ux-ai-match-panel" }, [
+                inline([
+                  check(
+                    draft.value,
+                    "jobFilterUseAi",
+                    "启用两阶段 AI 职位匹配（列表粗筛 + 详情精审 + LRU 缓存）",
+                    {
+                      "onUpdate:modelValue": (val) => {
+                        draft.value.jobFilterUseAi = Boolean(val);
+                        draft.value.jobFilterMatchType = val ? "ai" : "regex";
+                        changed();
+                      },
+                    },
+                  ),
+                ]),
+                draft.value.jobFilterMatchType === "ai"
+                  ? h("div", { class: "ux-ai-match-body" }, [
+                      field(
+                        "AI 筛选要求（自然语言描述）",
+                        input(draft.value, "jobFilterLlmPrompt", {
+                          type: "textarea",
+                          rows: 3,
+                          placeholder:
+                            "例如：优先自研团队的 TypeScript/Vue3/Node.js 前端或全栈岗位，月薪 25K 以上，排除纯外包驻场。",
+                        }),
+                        "在「只收集岗位数据」模式下，AI 匹配仅决定是否入库并记录匹配度徽章，绝不发起打招呼或标记不合适。",
+                      ),
+                      inline([
+                        check(
+                          draft.value,
+                          "jobFilterUseResume",
+                          "结合简历库中已启用的脱敏简历共同判断匹配度",
+                        ),
+                        button("管理简历库", () => openLegacy("简历编辑", "/resumeEditor"), {
+                          link: true,
+                          type: "primary",
+                          size: "small",
+                        }),
+                      ]),
+                    ])
+                  : null,
+              ]),
+            ]),
         sharedMode
           ? null
           : h("div", { class: "ux-wide ux-skip-unparseable-salary" }, [
@@ -2867,12 +3202,20 @@ export default Vue.defineComponent({
                 : null;
         const item = h("div", { class: "ux-field", "data-condition": key }, [
           h("div", { class: "ux-filter-heading" }, [
+            statusDotFor(obj, key, label),
             h("label", label),
             help ? tip(help, label) : null,
             ["companies", "excluded", "categories", "description"].includes(key)
               ? fieldLocation(key, label)
               : null,
             override(key),
+            key === "categories" && !useField(key)
+              ? button("从 BOSS 官方分类选择", () => openJobTypePicker(obj), {
+                  link: true,
+                  type: "primary",
+                  size: "small",
+                })
+              : null,
           ]),
           ctl,
           exampleWords && !useField(key)
@@ -3142,7 +3485,16 @@ export default Vue.defineComponent({
         ]);
       return [
         field(
-          "职位来源",
+          h("span", { class: "ux-filter-heading" }, [
+            h("span", "职位来源"),
+            typeof button === "function" && typeof openAiSearchGenerator === "function"
+              ? button("AI 生成搜索词 / 条件", openAiSearchGenerator, {
+                  link: true,
+                  type: "primary",
+                  size: "small",
+                })
+              : null,
+          ]),
           h(
             "div",
             {
@@ -3719,11 +4071,18 @@ export default Vue.defineComponent({
         reject("company", "命中排除公司");
       if (!d.salary && d.skipUnparseableSalaryJob !== false && parsedPay.status !== "parsed")
         unknown.push("薪资无法识别或面议");
-      if (d.salary && !matchesSalaryDetails(parsedPay, {
+      const primarySalaryOk = !d.salary || matchesSalaryDetails(parsedPay, {
         low: d.low == null ? null : d.low / (d.unit === "month" ? 1000 : 1),
         high: d.high == null ? null : d.high / (d.unit === "month" ? 1000 : 1),
         unit: ({ month: 1, year: 2, day: 3, hour: 4 })[d.unit],
-      })) reject("salary", parsedPay.status === "parsed" ? "薪资单位不同或区间无交集" : "薪资信息不足");
+      });
+      const multiSalaryOk =
+        primarySalaryOk ||
+        (typeof matchesMultiPeriodSalary === "function" &&
+          Array.isArray(d.extraSalaryPeriods) &&
+          d.extraSalaryPeriods.some((p) => p.enabled) &&
+          matchesMultiPeriodSalary(parsedPay, {}, d.extraSalaryPeriods));
+      if (d.salary && !multiSalaryOk) reject("salary", parsedPay.status === "parsed" ? "薪资单位不同或区间无交集" : "薪资信息不足");
       if (d.experience.length && !matchesExperience(d.experience, row.experienceName))
         reject("experience", "经验要求不匹配");
       if (d.hr) {
@@ -3813,6 +4172,8 @@ export default Vue.defineComponent({
       return h("div", { class: "ux-preview-actions" }, [
         button("预览筛选结果", previewMatches, { type: "primary", plain: true, icon: View, class: "ux-preview-button", loading: previewBusy.value,
           title: "根据资料库中已保存的岗位预览当前筛选条件" }),
+        button("AI 解读筛选规则", openFilterExplanation, { plain: true,
+          title: "使用已配置的 AI 模型用大白话解读当前筛选条件并举例" }),
       ]);
     }
     const workerIds = {
@@ -4592,6 +4953,7 @@ export default Vue.defineComponent({
             " 秒",
           ]),
           hint(p.detail),
+          task === "auto" ? restCountdownBlock(p, workerIds.auto, active) : null,
           p.listSummary ? hint(p.listSummary) : null,
           p.lastSkippedDetail
             ? hint("最近一次跳过：" + p.lastSkippedDetail)
@@ -5465,7 +5827,10 @@ export default Vue.defineComponent({
           ),
         ]),
         workerId === workerIds.auto ? h("div", { class: "ux-running-expectation", role: "status" }, [
-          p.state === "resting" && p.restUntil ? h("p", `定时休息中，预计还需${Math.max(0, Math.ceil((p.restUntil - progressClock.value) / 60000))}分钟；到时检查条件后继续。`) : null,
+          restCountdownBlock(p, workerId, active) ||
+            (p.state === "resting" && p.restUntil
+              ? h("p", `定时休息中，预计还需${Math.max(0, Math.ceil((p.restUntil - progressClock.value) / 60000))}分钟；到时检查条件后继续。`)
+              : null),
           p.state === "retrying" && p.retryUntil ? h("p", { class: "ux-hint" }, `下次自动重试：${Math.max(0, Math.ceil((p.retryUntil - progressClock.value) / 1000))}秒后（第${p.retryAttempt || 1}次）`) : null,
           p.dailyQuota ? h("p", `本软件今日已确认打招呼${p.dailyQuota.confirmed}人／今日目标${p.dailyQuota.limit}人${p.dailyQuota.pendingCount ? "；有结果待核对" : ""}。此统计不代表BOSS剩余额度。`) : null,
           h("p", { class: "ux-hint" }, estimateRun(p).text),
@@ -6431,6 +6796,10 @@ export default Vue.defineComponent({
                           button("编辑后续跟进提示词", () =>
                             openPrompt("rechat"),
                           ),
+                          button("测试复聊话术效果", () =>
+                            openFollowSimulator(),
+                            { plain: true },
+                          ),
                           tip("简历里只留必要的内容，不要放密码、联系方式这类敏感信息。"),
                         ]),
                       ]),
@@ -6448,6 +6817,16 @@ export default Vue.defineComponent({
         ),
         curtainShown("follow") ? null : footer("follow"),
       ];
+    }
+    function openFollowSimulator() {
+      const f = follow.value;
+      window.electron.ipcRenderer.send("test-llm-config-effect", {
+        autoReminderConfig: {
+          recentMessageQuantityForLlm: f.context,
+          rechatLimitDay: f.days,
+          throttleIntervalMinutes: f.interval,
+        },
+      });
     }
     function openFollowCondition(key) {
       navigate("auto");
@@ -6648,6 +7027,9 @@ export default Vue.defineComponent({
                 button("重新检测", checkLoginNow, {
                   plain: true,
                   loading: dataBusy.value === "login",
+                }),
+                button("重新打开新手引导", openOobeWizard, {
+                  plain: true,
                 }),
                 tip("登录凭证很敏感，别把截图或日志发给别人。检测时会用它向BOSS直聘问一次账号信息，不会打开浏览器；打开软件和开始任务前也会自动检测。"),
               ]),
@@ -8205,6 +8587,17 @@ export default Vue.defineComponent({
               )
             : null,
           aiActions(),
+          inline([
+            button("管理多简历库（AI 导入与润色）", () => openLegacy("简历编辑", "/resumeEditor"), {
+              plain: true,
+              size: "small",
+            }),
+            button("安装 AI IDE 技能（18 款工具）", openSkillInstaller, {
+              plain: true,
+              size: "small",
+            }),
+            hint("支持最多 20 份简历、拖拽多格式 AI 解析与逐字段润色，以及将 ggr CLI 技能装入 Trae/Cursor/Claude 等 18 款工具。"),
+          ]),
         ],
         { id: "ai-model-settings" },
       );
@@ -8837,6 +9230,64 @@ export default Vue.defineComponent({
           dialogs(),
           taskDrawer(),
           releaseNotesDialog(),
+          jobTypePicker.value.loaded
+            ? h(JobTypePickerDialog, {
+                modelValue: jobTypePicker.value.open,
+                mode: "categories",
+                initialNames: jobTypePicker.value.initialNames,
+                "onUpdate:modelValue": (val) => {
+                  jobTypePicker.value.open = Boolean(val);
+                },
+                onApply: applyJobTypePicker,
+              })
+            : null,
+          oobeWizard.value.loaded
+            ? h(OobeWizardDialog, {
+                modelValue: oobeWizard.value.open,
+                initialBrowserPath: browserForm.value.path,
+                initialLoginReady: login.value,
+                initialRunMode: draft.value.runMode === "collect" ? "collect" : "chat",
+                "onUpdate:modelValue": (val) => {
+                  oobeWizard.value.open = Boolean(val);
+                },
+                onBrowserUpdated: (executablePath) => {
+                  browserForm.value.path = executablePath;
+                  browser.value = Boolean(executablePath);
+                },
+                onLoginUpdated: (loggedIn) => {
+                  login.value = Boolean(loggedIn);
+                  if (loggedIn) refreshLoginStatus();
+                },
+                onComplete: handleOobeComplete,
+              })
+            : null,
+          filterExplanation.value.loaded
+            ? h(FilterExplanationDialog, {
+                modelValue: filterExplanation.value.open,
+                form: effective(),
+                "onUpdate:modelValue": (val) => {
+                  filterExplanation.value.open = Boolean(val);
+                },
+              })
+            : null,
+          aiSearchGenerator.value.loaded
+            ? h(AiSearchGeneratorDialog, {
+                modelValue: aiSearchGenerator.value.open,
+                form: effective(),
+                "onUpdate:modelValue": (val) => {
+                  aiSearchGenerator.value.open = Boolean(val);
+                },
+                onApply: applyAiSearchGeneration,
+              })
+            : null,
+          skillInstaller.value.loaded
+            ? h(SkillInstallerDialog, {
+                modelValue: skillInstaller.value.open,
+                "onUpdate:modelValue": (val) => {
+                  skillInstaller.value.open = Boolean(val);
+                },
+              })
+            : null,
           imagePreview.value
             ? h(ElImageViewer, {
                 urlList: [imagePreview.value.src],
@@ -8923,6 +9374,22 @@ export default Vue.defineComponent({
     loadGlobalPace();
     ipc("db-backup-info")
       .then((info) => showRestoreNotice(info.restoreResult))
+      .catch(() => void 0);
+    ipc("oobe-get-state")
+      .then((res) => {
+        if (
+          shouldAutoOpenOobe({
+            oobeState: res?.state,
+            hasSavedWorkspace: Boolean(initial.uxState),
+            hasExistingTemplates: Boolean(templates.value?.length),
+            hasBrowser: Boolean(browser.value),
+            hasLogin: Boolean(login.value),
+            isSmokeEnv: Boolean(res?.isSmokeEnv),
+          })
+        ) {
+          openOobeWizard();
+        }
+      })
       .catch(() => void 0);
     window.addEventListener("hashchange", fromHash);
     window.addEventListener("pointerdown", pointerHandler);

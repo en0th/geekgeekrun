@@ -1,7 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { completes, thinkingParams } from '../gpt-request.mjs'
+import {
+  completes,
+  completesStream,
+  thinkingParams,
+  buildChatParams,
+  extractReasoningContent
+} from '../gpt-request.mjs'
 
 test('thinking params are only sent to providers known to accept them', () => {
   assert.deepEqual(thinkingParams('https://api.deepseek.com/v1', true), { thinking: { type: 'enabled' } })
@@ -104,4 +110,90 @@ test('a rejected thinking param is dropped and the cap restored on a single retr
         assert.equal(bodies[1].max_tokens, 100)
       })
   )
+})
+
+test('OpenAI reasoning models use max_completion_tokens >= 4096, omit temperature/frequency_penalty and accept reasoning_effort', () => {
+  const o3 = buildChatParams({ model: 'openai/o3-mini', reasoningEffort: 'medium' }, [{ role: 'user', content: 'hi' }])
+  assert.equal(o3.max_completion_tokens, 4096)
+  assert.equal(o3.max_tokens, undefined)
+  assert.equal(o3.temperature, undefined)
+  assert.equal(o3.frequency_penalty, undefined)
+  assert.equal(o3.reasoning_effort, 'medium')
+
+  const gpt5 = buildChatParams({ model: 'gpt-5-mini' }, [{ role: 'user', content: 'hi' }], { maxTokens: 8192 })
+  assert.equal(gpt5.max_completion_tokens, 8192)
+  assert.equal(gpt5.temperature, undefined)
+})
+
+test('DeepSeek-R1 and QwQ enforce min 512 max_tokens and omit sampling penalties', () => {
+  const r1 = buildChatParams({ model: 'deepseek-r1' }, [{ role: 'user', content: 'hi' }])
+  assert.equal(r1.max_tokens, 512)
+  assert.equal(r1.max_completion_tokens, undefined)
+  assert.equal(r1.temperature, undefined)
+  assert.equal(r1.frequency_penalty, undefined)
+
+  const qwq = buildChatParams({ model: 'qwq-32b' }, [{ role: 'user', content: 'hi' }], { maxTokens: 1024 })
+  assert.equal(qwq.max_tokens, 1024)
+})
+
+test('completes accepts legacy providerCompleteApiUrl/providerApiSecret aliases and AbortSignal', async () => {
+  await withServer(() => [200, ok], async (url) => {
+    const res = await completes(
+      { providerCompleteApiUrl: url, providerApiSecret: 'k', model: 'm', timeout: 5000, maxRetries: 0 },
+      [{ role: 'user', content: 'hi' }]
+    )
+    assert.equal(res.choices[0].message.content, '{"response":"hi"}')
+
+    const ac = new AbortController()
+    ac.abort()
+    await assert.rejects(
+      completes(
+        { baseURL: url, apiKey: 'k', model: 'm', timeout: 5000, maxRetries: 0 },
+        [{ role: 'user', content: 'hi' }],
+        { signal: ac.signal }
+      )
+    )
+  })
+})
+
+test('completesStream emits reasoning and content deltas and extractReasoningContent covers provider shapes', async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const chunks = [
+      { id: '1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { reasoning_content: '想一想' }, finish_reason: null }] },
+      { id: '1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: '{"response":' }, finish_reason: null }] },
+      { id: '1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: '"你好"}' }, finish_reason: 'stop' }] }
+    ]
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`)
+    res.end('data: [DONE]\n\n')
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/v1`
+    const deltas = []
+    const out = await completesStream(
+      { baseURL: url, apiKey: 'k', model: 'deepseek-r1', timeout: 5000, maxRetries: 0 },
+      [{ role: 'user', content: 'hi' }],
+      {},
+      (d) => deltas.push(d)
+    )
+    assert.equal(out.reasoning, '想一想')
+    assert.equal(out.content, '{"response":"你好"}')
+    assert.equal(out.finishReason, 'stop')
+    assert.deepEqual(deltas, [
+      { type: 'reasoning', delta: '想一想' },
+      { type: 'content', delta: '{"response":' },
+      { type: 'content', delta: '"你好"}' }
+    ])
+  } finally {
+    server.close()
+  }
+
+  assert.equal(extractReasoningContent({ choices: [{ message: { reasoning_content: ' step 1 ' } }] }), 'step 1')
+  assert.equal(extractReasoningContent({ choices: [{ message: { reasoning: ' alt ' } }] }), 'alt')
+  assert.equal(
+    extractReasoningContent({ choices: [{ message: { reasoning_details: [{ text: 'a' }, { text: 'b' }] } }] }),
+    'a\nb'
+  )
+  assert.equal(extractReasoningContent({}), '')
 })

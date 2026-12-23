@@ -44,9 +44,12 @@ export const FILTER_CODE_CATALOG = Object.freeze({
   degree: Object.freeze(
     Object.fromEntries(jobFilterConditions.degreeList.filter(it => it.code !== 0).map(it => [it.name, String(it.code)]))
   ),
-  jobType: Object.freeze(
-    Object.fromEntries(jobFilterConditions.jobTypeList.filter(it => it.code !== 0).map(it => [it.name, String(it.code)]))
-  ),
+  jobType: Object.freeze({
+    ...Object.fromEntries(jobFilterConditions.jobTypeList.filter(it => it.code !== 0).map(it => [it.name, String(it.code)])),
+    全职: '1901',
+    实习: '1902',
+    兼职: '1903',
+  }),
 })
 
 let localCityMapsCache = null

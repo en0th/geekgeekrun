@@ -3,6 +3,11 @@ import { sendToast } from '../../../utils/toast'
 import { ipcMain, shell, app, dialog, BrowserWindow } from 'electron'
 import { initUxIpc } from '../../../features/ux-config'
 import {
+  FOCUS_MODAL_CHILD_CHANNEL,
+  focusActiveModalChildWindow
+} from '../../../features/modal-child/block-parent'
+import { getLastDaemonLaunchResult, launchDaemon } from '../launch-daemon'
+import {
   keepAutoReminderSecrets,
   redactLlmConfigList,
   restoreLlmSecrets
@@ -97,8 +102,16 @@ import {
 } from '../../READ_NO_REPLY_AUTO_REMINDER_MAIN/boss-operation'
 import {
   checkIsResumeContentValid,
+  hasValidEnabledResume,
+  normalizeResumeFile,
+  pickEnabledResumes,
   resumeContentEnoughDetect
 } from '../../../../common/utils/resume'
+import { registerResumeEditorIpc } from '../../../features/resume-editor-ipc'
+import { registerFilterAuthoringIpc } from '../../../features/filter-authoring-ipc'
+import { registerSkillInstallerIpc } from '../../../features/skill-installer-ipc'
+import { readResumeFileSafe, saveResumeEntry } from '../../../features/resume-library'
+import { OOBE_STATE_FILE, normalizeOobeState } from '../../../../common/oobe-state.mjs'
 import {
   createReadNoReplyReminderLlmMockWindow,
   readNoReplyReminderLlmMockWindow
@@ -457,6 +470,41 @@ export default function initIpc() {
     )
   })
 
+  // IPC处理：手动结束当前定时休息，继续查找岗位
+  ipcMain.handle('skip-timed-rest', async (_, workerId) => {
+    return await sendToDaemon(
+      {
+        type: 'skip-timed-rest',
+        workerId
+      },
+      {
+        needCallback: true
+      }
+    )
+  })
+
+  ipcMain.handle('startup-daemon-status', () => {
+    return getLastDaemonLaunchResult()
+  })
+
+  ipcMain.handle('startup-daemon-retry', async () => {
+    const result = await launchDaemon()
+    if (result.ok) {
+      try {
+        await sendToDaemon({ type: 'ping' }, { needCallback: true, timeout: 5000 })
+        await sendToDaemon({ type: 'user-process-register' }, { needCallback: true, timeout: 5000 })
+      } catch (err) {
+        return {
+          ok: false,
+          reason: 'connect-error',
+          message: '核心服务重试连接失败，请再次重试。',
+          detail: err instanceof Error ? err.message : String(err)
+        }
+      }
+    }
+    return result
+  })
+
   ipcMain.handle('check-boss-zhipin-cookie-file', () => {
     const cookies = readStorageFile('boss-cookies.json')
     return checkCookieListFormat(cookies)
@@ -790,6 +838,10 @@ export default function initIpc() {
   })
   ipcMain.on('close-llm-config', () => llmConfigWindow?.close())
 
+  registerResumeEditorIpc()
+  registerFilterAuthoringIpc()
+  registerSkillInstallerIpc()
+
   ipcMain.handle('resume-edit', async () => {
     createResumeEditorWindow({
       parent: mainWindow!,
@@ -798,13 +850,25 @@ export default function initIpc() {
     })
     const defer = deferred<void>()
     async function saveResumeHandler(_, resumeContent) {
-      await writeConfigFile('resumes.json', [
-        {
-          name: '默认简历',
-          updateTime: Number(new Date()),
-          content: resumeContent
-        }
-      ])
+      const existing = readResumeFileSafe()
+      const first = existing[0]
+      if (first) {
+        saveResumeEntry({ ...first, content: resumeContent })
+      } else {
+        await writeConfigFile('resumes.json', [
+          {
+            schemaVersion: 2,
+            id: 'legacy-0',
+            alias: '默认简历',
+            name: '默认简历',
+            enabled: true,
+            source: 'manual',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            content: resumeContent
+          }
+        ])
+      }
       defer.resolve()
       resumeEditorWindow?.close()
     }
@@ -812,14 +876,14 @@ export default function initIpc() {
     ipcMain.handle('save-resume-content', saveResumeHandler)
     resumeEditorWindow?.once('closed', () => {
       ipcMain.removeHandler('save-resume-content')
-      defer.reject(new Error('cancel'))
+      defer.resolve()
     })
 
     return defer.promise
   })
   ipcMain.handle('fetch-resume-content', async () => {
-    const res = (await readConfigFile('resumes.json'))?.[0]
-    return res?.content ?? null
+    const entries = readResumeFileSafe()
+    return entries[0]?.content ?? null
   })
   ipcMain.on('no-reply-reminder-prompt-edit', async (_, { type }) => {
     const template = await readStorageFile(defaultPromptMap[type].fileName, {
@@ -836,12 +900,13 @@ export default function initIpc() {
     await getValidTemplate({ type })
   })
   ipcMain.handle('check-is-resume-content-valid', async () => {
-    const res = (await readConfigFile('resumes.json'))?.[0]
-    return checkIsResumeContentValid(res)
+    const entries = normalizeResumeFile(await readConfigFile('resumes.json'))
+    return hasValidEnabledResume(entries) || Boolean(checkIsResumeContentValid(entries[0]))
   })
   ipcMain.handle('resume-content-enough-detect', async () => {
-    const res = (await readConfigFile('resumes.json'))?.[0]
-    return resumeContentEnoughDetect(res)
+    const entries = normalizeResumeFile(await readConfigFile('resumes.json'))
+    const enabled = pickEnabledResumes(entries)
+    return enabled.some((entry) => resumeContentEnoughDetect(entry)) || resumeContentEnoughDetect(entries[0])
   })
   ipcMain.handle('overwrite-auto-remind-prompt-with-default', async (_, { type }) => {
     await writeDefaultAutoRemindPrompt({ type })
@@ -868,6 +933,7 @@ export default function initIpc() {
         llmConfigIdForPick: requestPayload.llmConfigIdForPick ?? null
       })
     }
+    ipcMain.removeHandler('request-llm-for-test')
     ipcMain.handle('request-llm-for-test', requestLlm)
     readNoReplyReminderLlmMockWindow?.once('closed', () => {
       ipcMain.removeHandler('request-llm-for-test')
@@ -875,6 +941,7 @@ export default function initIpc() {
     async function getLlmConfigList() {
       return redactLlmConfigList(await readConfigFile('llm.json'))
     }
+    ipcMain.removeHandler('get-llm-config-for-test')
     ipcMain.handle('get-llm-config-for-test', getLlmConfigList)
     readNoReplyReminderLlmMockWindow?.once('closed', () => {
       ipcMain.removeHandler('get-llm-config-for-test')
@@ -943,6 +1010,29 @@ export default function initIpc() {
     mainWindow?.webContents.send('common-job-condition-config-updated', {
       config: await readConfigFile('common-job-condition-config.json')
     })
+  })
+
+  ipcMain.handle('oobe-get-state', () => {
+    const raw = readStorageFile(OOBE_STATE_FILE)
+    return {
+      state: normalizeOobeState(raw),
+      isSmokeEnv: Boolean(
+        process.env.GEEKGEEKRUN_SMOKE_TEST ||
+          process.env.GEEKGEEKRUN_DISABLE_OOBE ||
+          process.env.CI ||
+          process.argv.some((arg) => arg.startsWith('--remote-debugging-port='))
+      )
+    }
+  })
+
+  ipcMain.handle('oobe-save-state', async (_, payload) => {
+    const state = normalizeOobeState(payload)
+    await writeStorageFile(OOBE_STATE_FILE, state)
+    return state
+  })
+
+  ipcMain.handle(FOCUS_MODAL_CHILD_CHANNEL, () => {
+    return focusActiveModalChildWindow()
   })
 
   ipcMain.handle('exit-app-immediately', () => {

@@ -1,9 +1,18 @@
 const { execFile } = require('node:child_process')
+const { isSameProcessInstance } = require('@geekgeekrun/utils/process-identity.cjs')
 
 // Used only after graceful termination timed out. Discover descendants while the owned
-// worker is still alive, so browser groups cannot be orphaned by killing their parent first.
-exports.forceStopOwnedWorker = async child => {
+// worker is still alive, and verify process start time when available so a recycled PID
+// belonging to an unrelated process is never killed.
+exports.forceStopOwnedWorker = async (child, { expectedStartTime } = {}) => {
   if (!child?.pid || child.exitCode != null || child.signalCode != null) return
+  if (
+    Number.isFinite(expectedStartTime) &&
+    expectedStartTime > 0 &&
+    !isSameProcessInstance(child.pid, expectedStartTime)
+  ) {
+    return
+  }
   if (process.platform === 'win32') {
     await new Promise(resolve => execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'],
       { timeout: 2000 }, () => resolve()))

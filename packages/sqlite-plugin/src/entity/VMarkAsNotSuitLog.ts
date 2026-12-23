@@ -89,4 +89,10 @@ export class VMarkAsNotSuitLog {
 
   @ViewColumn()
   companyName!: string;
+
+  @ViewColumn()
+  notSuitReasons?: string;
+
+  @ViewColumn()
+  filterConditionSnapshotId?: string;
 }

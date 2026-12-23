@@ -64,6 +64,9 @@ test('filter code catalog resolves names and codes including financing stages 80
   assert.deepEqual(resolveFilterCode('experience', '105'), { name: '3-5年', code: '105' })
   assert.deepEqual(resolveFilterCode('degree', '本科'), { name: '本科', code: '203' })
   assert.deepEqual(resolveFilterCode('scale', '305'), { name: '1000-9999人', code: '305' })
+  assert.deepEqual(FILTER_CODE_CATALOG.jobType, { 全职: '1901', 实习: '1902', 兼职: '1903' })
+  assert.deepEqual(resolveFilterCode('jobType', '实习'), { name: '实习', code: '1902' })
+  assert.deepEqual(resolveFilterCode('jobType', '1903'), { name: '兼职', code: '1903' })
   assert.throws(() => resolveFilterCode('stage', '不存在'), /无法识别/)
 })
 

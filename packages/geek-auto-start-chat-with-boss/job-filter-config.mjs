@@ -1,6 +1,8 @@
-import { matchesSalaryDetails, parseCompanySize, explicitJobNature } from '@geekgeekrun/utils/job-values.cjs'
+import { matchesSalaryDetails, parseSalaryDetails, parseCompanySize, explicitJobNature } from '@geekgeekrun/utils/job-values.cjs'
 import { normalizeJobSources } from './search-source.mjs'
 import { normalizeRunBudget } from './run-settings.mjs'
+import { matchesExcludedWord } from './exclude-keyword-regexp.mjs'
+import { matchesMultiPeriodSalary } from './salary-filter.mjs'
 // One contract for the settings UI and execution. Codes are persisted; BOSS returns text.
 export const EXPERIENCE_OPTIONS = Object.freeze({
   101: '经验不限', 102: '应届生', 103: '1年以内', 104: '1-3年',
@@ -101,12 +103,20 @@ export function mergeJobFilterConfig(previous, patch) {
   return next
 }
 // Salary is stored in K/month or 万/year. Match overlapping intervals, not containment.
-export function matchesSalary(salary, { low = null, high = null, unit = 1 } = {}) {
-  return matchesSalaryDetails(salary.unit ? salary : {
-    low: salary.low == null ? null : salary.low * 1000,
-    high: salary.high == null ? null : salary.high * 1000,
-    month: salary.month, unit: 'month', status: 'parsed'
-  }, { low, high, unit })
+export function matchesSalary(salary, { low = null, high = null, unit = 1, extraPeriods = [] } = {}) {
+  const normalized = typeof salary === 'string'
+    ? parseSalaryDetails(salary)
+    : salary?.unit
+      ? salary
+      : {
+          low: salary?.low == null ? null : salary.low * 1000,
+          high: salary?.high == null ? null : salary.high * 1000,
+          month: salary?.month, unit: 'month', status: 'parsed'
+        }
+  if (Array.isArray(extraPeriods) && extraPeriods.length) {
+    return matchesMultiPeriodSalary(normalized, { low, high, unit }, extraPeriods)
+  }
+  return matchesSalaryDetails(normalized, { low, high, unit })
 }
 
 export const JOB_NATURE_OPTIONS = ['全职', '兼职', '实习']
@@ -138,8 +148,8 @@ export function requiredJobConditionReasons(detail = {}, conditions = {}) {
   const reasons = []
   if (rules.excludedWords.length) {
     const fields = [job.jobName, job.postDescription]
-    const text = fields.filter(value => typeof value === 'string').join('\n').normalize('NFKC').toLowerCase()
-    const hits = rules.excludedWords.filter(word => text.includes(word.normalize('NFKC').toLowerCase()))
+    const text = fields.filter(value => typeof value === 'string').join('\n').normalize('NFKC')
+    const hits = rules.excludedWords.filter(word => matchesExcludedWord(text, word.normalize('NFKC')))
     if (hits.length) reasons.push('岗位包含屏蔽词：' + hits.join('、'))
     else if (fields.some(value => typeof value !== 'string' || !value.trim())) reasons.push('岗位名称或描述信息不足，无法核对屏蔽词')
   }

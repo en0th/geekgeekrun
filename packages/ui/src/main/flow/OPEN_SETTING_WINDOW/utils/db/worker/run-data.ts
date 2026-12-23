@@ -45,28 +45,49 @@ const jobColumns = `
     j.jobName, j.positionName, j.salaryLow, j.salaryHigh, j.salaryMonth, j.experienceName,
     j.publishDate, j.degreeName, j.address, j.description, j.encryptBossId, j.encryptCompanyId`
 
+const aiMatchSubquery = `LEFT JOIN (
+    SELECT m.encryptJobId, m.matchScore AS aiMatchScore, m.explain AS aiMatchExplain,
+      m.reason AS aiMatchReason, m.status AS aiMatchStatus
+    FROM ai_job_match_record m
+    INNER JOIN (SELECT encryptJobId, MAX(id) AS maxId FROM ai_job_match_record GROUP BY encryptJobId) latest
+      ON latest.encryptJobId = m.encryptJobId AND latest.maxId = m.id
+  ) am`
+
 const baseSql: Record<RunDataDatasetKey, string> = {
   chatStartupLog: `SELECT
     l.id, l.encryptJobId, l.encryptCurrentUserId, l.date, l.chatStartupFrom, l.jobSource,
+    l.autoStartupChatRecordId, l.filterConditionSnapshotId,
+    COALESCE(fs.content, rr.configSnapshot) AS filterConditionSnapshot,
+    am.aiMatchScore, am.aiMatchExplain, am.aiMatchReason, am.aiMatchStatus,
     ${jobColumns},
     u.name AS userName, b.name AS bossName, b.title AS bossTitle, c.name AS companyName
   FROM chat_startup_log l
+    LEFT JOIN filter_condition_snapshot fs ON fs.id = l.filterConditionSnapshotId
+    LEFT JOIN auto_start_chat_run_record rr ON rr.id = l.autoStartupChatRecordId
+    ${aiMatchSubquery} ON am.encryptJobId = l.encryptJobId
     LEFT JOIN job_info j ON j.encryptJobId = l.encryptJobId
     LEFT JOIN user_info u ON u.encryptUserId = l.encryptCurrentUserId
     LEFT JOIN boss_info b ON b.encryptBossId = j.encryptBossId
     LEFT JOIN company_info c ON c.encryptCompanyId = j.encryptCompanyId`,
   markAsNotSuitLog: `SELECT
     l.id, l.encryptJobId, l.encryptCurrentUserId, l.date, l.markFrom, l.markReason, l.markOp,
-    l.extInfo, l.jobSource,
+    l.extInfo, l.jobSource, l.notSuitReasons,
+    l.autoStartupChatRecordId, l.filterConditionSnapshotId,
+    COALESCE(fs.content, rr.configSnapshot) AS filterConditionSnapshot,
+    am.aiMatchScore, am.aiMatchExplain, am.aiMatchReason, am.aiMatchStatus,
     ${jobColumns},
     u.name AS userName, b.name AS bossName, c.name AS companyName
   FROM mark_as_not_suit_log l
+    LEFT JOIN filter_condition_snapshot fs ON fs.id = l.filterConditionSnapshotId
+    LEFT JOIN auto_start_chat_run_record rr ON rr.id = l.autoStartupChatRecordId
+    ${aiMatchSubquery} ON am.encryptJobId = l.encryptJobId
     LEFT JOIN job_info j ON j.encryptJobId = l.encryptJobId
     LEFT JOIN user_info u ON u.encryptUserId = l.encryptCurrentUserId
     LEFT JOIN boss_info b ON b.encryptBossId = j.encryptBossId
     LEFT JOIN company_info c ON c.encryptCompanyId = j.encryptCompanyId`,
   jobLibrary: `SELECT
     j.rowid AS _rowid, j.encryptJobId, ${jobColumns},
+    am.aiMatchScore, am.aiMatchExplain, am.aiMatchReason, am.aiMatchStatus,
     d.firstSeenAt, d.firstSeenRunId, d.origin AS discoveryOrigin, d.lastSeenAt,
     b.name AS bossName, b.title AS bossTitle,
     COALESCE(NULLIF(a.lastActiveStatus, ''), i.bossActiveStatus) AS bossActiveStatus,
@@ -76,6 +97,7 @@ const baseSql: Record<RunDataDatasetKey, string> = {
     i.welfare AS importWelfare, i.salarySource AS importSalarySource,
     h.hireStatus, h.lastSeenDate AS hireStatusCheckedAt, ch.chattedAt
   FROM job_info j
+    ${aiMatchSubquery} ON am.encryptJobId = j.encryptJobId
     LEFT JOIN job_import_record i ON i.encryptJobId = j.encryptJobId
     LEFT JOIN job_discovery d ON d.encryptJobId = j.encryptJobId
     LEFT JOIN boss_info b ON b.encryptBossId = j.encryptBossId

@@ -3310,6 +3310,58 @@ label > .ux-tip {
   line-height: 1.65;
 }
 .ux-running-expectation p { margin: 4px 0; }
+.ux-rest-banner {
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9);
+}
+.ux-rest-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ux-rest-banner-text {
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+}
+.ux-rest-countdown {
+  font-variant-numeric: tabular-nums;
+  color: var(--el-color-primary);
+}
+.ux-salary-yuan-hint {
+  margin-top: 6px;
+}
+.ux-extra-salary-periods {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.ux-extra-salary-periods summary {
+  cursor: pointer;
+  color: var(--el-color-primary);
+}
+.ux-extra-salary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ux-extra-salary-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ux-extra-salary-bounds {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .ux-start-schedule input[type="datetime-local"] {
   display: block;
   margin: 12px 0;

@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron'
 import path from 'path'
+import { attachModalChild, modalChildWindowOptions } from '../features/modal-child/block-parent'
 
 export let resumeEditorWindow: BrowserWindow | null = null
 export function createResumeEditorWindow(
@@ -10,8 +11,10 @@ export function createResumeEditorWindow(
     resumeEditorWindow!.show()
   }
   resumeEditorWindow = new BrowserWindow({
-    width: 960,
-    height: 720,
+    width: 1120,
+    minWidth: 960,
+    height: 760,
+    minHeight: 620,
     resizable: true,
     show: false,
     autoHideMenuBar: true,
@@ -20,8 +23,9 @@ export function createResumeEditorWindow(
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     },
-    ...opt
+    ...modalChildWindowOptions(opt)
   })
+  attachModalChild(opt, resumeEditorWindow)
 
   resumeEditorWindow.on('ready-to-show', () => {
     resumeEditorWindow!.show()
