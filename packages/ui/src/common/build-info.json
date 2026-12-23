@@ -1,7 +1,7 @@
 {
-  "version": "0.24.0",
-  "buildVersion": 60,
-  "buildTime": 1797302434624,
-  "buildHash": "af9890dbc1b32f4acd0929fea2f51af315eec460",
+  "version": "0.25.0",
+  "buildVersion": 61,
+  "buildTime": 1798037520000,
+  "buildHash": "2e848f9388e4df5ad42ee2fa04dcde1d3da0f595",
   "name": "geekgeekrun-ui"
 }
