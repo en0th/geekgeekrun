@@ -63,7 +63,11 @@ test('the full regression command includes configuration durability and task exe
 
 test('version bumps and all release builds require the checked commit or tag first', () => {
   const auto = read('.github/workflows/auto-release.yml'), release = read('.github/workflows/release-ui.yml')
+  assert.equal(auto.jobs.verify.needs, 'should_release')
+  assert.match(auto.jobs.verify.if, /needs\.should_release\.outputs\.run == 'true'/)
+  assert.ok(auto.jobs.should_release.steps.some(step => step.run?.includes('release-eligibility.mjs')))
   assert.equal(auto.jobs.prepare.needs, 'verify')
+  assert.match(auto.jobs.prepare.if, /needs\.verify\.result == 'success'/)
   assert.equal(auto.jobs.verify.uses, reusable)
   assert.equal(auto.jobs.verify.with.ref, '${{ github.sha }}')
   assert.equal(auto.jobs.prepare.steps.find(step => step.name === 'Checkout source').with.ref, '${{ github.sha }}')

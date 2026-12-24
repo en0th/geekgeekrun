@@ -20,13 +20,18 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
 import { RELEASE_NOTES_JSON, writeReleaseNotesFile } from './release-notes-file.mjs'
+import {
+  TAG_PREFIX,
+  VERSION_COMMIT_RE,
+  RELEASE_RELEVANT_PATHS,
+  isSkipReleaseSubject,
+  findReleaseBase
+} from './release-eligibility.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
 const MODEL_OVERRIDE = process.env.RELEASE_NOTES_MODEL
 // keeps the request comfortably small; larger diffs keep their stat line but lose the patch
 const MAX_PATCH_CHARS = 400_000
-const TAG_PREFIX = 'ui-v'
-const VERSION_COMMIT_RE = /^ui-v\d+\.\d+\.\d+(-[\w.]+)?$/
 
 const git = (...args) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).trim()
@@ -37,7 +42,6 @@ const UI_PACKAGE_JSON = 'packages/ui/package.json'
 const BUILD_INFO_JSON = 'packages/ui/src/common/build-info.json'
 
 // changes outside these paths (workflows, docs, ...) don't ship a new app version
-const RELEASE_RELEVANT_PATHS = [/^packages\//, /^package\.json$/, /^pnpm-lock\.yaml$/]
 const PATCH_EXCLUDES = [
   ':(exclude)pnpm-lock.yaml',
   ':(exclude)**/package-lock.json',
@@ -61,18 +65,7 @@ const AREA_NAMES = [
 // ---------- collect ----------
 
 function findBaseCommit() {
-  // every release, manual or automatic, is a commit named after its tag (ui-vX.Y.Z)
-  const [hash, subject] = git(
-    'log',
-    '-1',
-    '--format=%H%x1f%s',
-    '--extended-regexp',
-    `--grep=^${TAG_PREFIX}[0-9]+\\.[0-9]+\\.[0-9]+`
-  ).split('\x1f')
-  if (!hash || !VERSION_COMMIT_RE.test(subject)) {
-    throw new Error('找不到上一个版本提交（ui-vX.Y.Z），无法确定本次发布的变更范围')
-  }
-  return { hash, version: subject.slice(TAG_PREFIX.length) }
+  return findReleaseBase(repoRoot)
 }
 
 function collectCommits(base) {
@@ -355,7 +348,7 @@ function setOutputs(outputs) {
 async function main() {
   // only the subject line: a body that merely mentions the marker must not skip the release
   const headSubject = git('log', '-1', '--format=%s')
-  if (/\[(skip release|release skip)\]/i.test(headSubject)) {
+  if (isSkipReleaseSubject(headSubject)) {
     console.log('HEAD commit asks to skip the release')
     return setOutputs({ skip: true })
   }

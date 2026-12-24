@@ -22,7 +22,35 @@ on:
       - master
 
 jobs:
+  should_release:
+    # Skip immediately with zero runners when the pushed head commit is a version commit.
+    if: ${{ !startsWith(github.event.head_commit.message, 'ui-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check release eligibility before spawning 3-OS verify
+        id: check
+        run: node .github/scripts/release/release-eligibility.mjs
+
   verify:
+    needs: should_release
+    if: ${{ needs.should_release.outputs.run == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/quality-checks.yml
@@ -34,7 +62,7 @@ jobs:
     needs: verify
     timeout-minutes: 60
     # the version commit pushed below must not start another release
-    if: ${{ !startsWith(github.event.head_commit.message, 'ui-v') }}
+    if: ${{ needs.verify.result == 'success' && !startsWith(github.event.head_commit.message, 'ui-v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -113,7 +141,7 @@ jobs:
 
   release:
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true'
+    if: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.skip != 'true' }}
     permissions:
       contents: write
     uses: ./.github/workflows/release-ui.yml
